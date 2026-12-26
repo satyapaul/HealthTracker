@@ -29,6 +29,26 @@ In real environments (dev/staging/prod), these are provided by Secrets Manager v
 the CI/CD pipeline (CodeBuild) — see HLD §4.13. For local development, point at a
 throwaway PostgreSQL 16 instance and set them in a `.env` file (git-ignored).
 
+## Local database (Docker)
+
+A throwaway PostgreSQL 16 + Redis, plus a Flyway runner, are defined in the
+root `docker-compose.yml` (needs Docker; on macOS `brew install colima docker
+docker-compose && colima start`). From the repo root:
+
+| Command                    | What it does                                                               |
+| -------------------------- | -------------------------------------------------------------------------- |
+| `npm run db:up`            | Start Postgres 16 (`:5432`) and Redis (`:6379`)                            |
+| `npm run db:migrate`       | Apply all migrations with Flyway, then give `postopcare_app` a local login |
+| `npm run db:info`          | Show applied/pending migrations                                            |
+| `npm run db:down`          | Stop and **delete** the containers and data                                |
+| `npm run test:integration` | Run the RLS + auth tests against that database                             |
+
+The migrations run as the superuser `postopcare_master` (which bypasses RLS).
+The application and the integration tests connect as `postopcare_app`, the
+least-privilege role, which is the only way RLS is actually exercised.
+`db/local/app-login.sql` is **local-only**: V2 creates that role `NOLOGIN`, and
+real environments attach credentials via Secrets Manager.
+
 ## Commands
 
 Run from `db/` or via the root workspace:

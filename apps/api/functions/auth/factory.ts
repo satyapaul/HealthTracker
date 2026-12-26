@@ -8,6 +8,9 @@ import { consoleLogger } from './logger';
 import { bcryptHasher, cryptoIds } from './adapters/pure';
 import { makeGoogleOAuth, makeXOAuth } from './adapters/oauth-http';
 import { makeHttpSmsGateway } from './adapters/sms-http';
+import { createPool } from '@postopcare/common';
+import { makePgDbPort } from './adapters/pg';
+import { createRedisClient, makeIoRedisPort } from './adapters/redis';
 import {
   makeAuditWriter,
   makeDbPort,
@@ -45,14 +48,22 @@ export function buildDeps(env: Env): AuthDeps {
   const secrets = makeSecretsProvider();
 
   return {
-    db: makeDbPort({
-      proxyEndpoint: strEnv(env, 'DB_PROXY_ENDPOINT'),
-      dbName: strEnv(env, 'DB_NAME'),
-    }),
-    redis: makeRedisPort({
-      endpoint: strEnv(env, 'REDIS_ENDPOINT'),
-      port: intEnv(env, 'REDIS_PORT', 6379),
-    }),
+    // Real adapters when DATABASE_URL / REDIS_URL are provided (local dev and
+    // integration). In a deployed Lambda those are not set yet — DB credentials
+    // must come from Secrets Manager (not wired) — so we keep the fail-fast
+    // not-wired stubs rather than pretend to connect.
+    db: env.DATABASE_URL
+      ? makePgDbPort(createPool({ connectionString: env.DATABASE_URL }))
+      : makeDbPort({
+          proxyEndpoint: strEnv(env, 'DB_PROXY_ENDPOINT'),
+          dbName: strEnv(env, 'DB_NAME'),
+        }),
+    redis: env.REDIS_URL
+      ? makeIoRedisPort(createRedisClient(env.REDIS_URL))
+      : makeRedisPort({
+          endpoint: strEnv(env, 'REDIS_ENDPOINT'),
+          port: intEnv(env, 'REDIS_PORT', 6379),
+        }),
     google: makeGoogleOAuth(
       {
         clientId: strEnv(env, 'GOOGLE_CLIENT_ID'),

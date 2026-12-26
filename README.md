@@ -96,6 +96,20 @@ token validated at the API Gateway authorizer, and the resolved role drives
 which portal and data the user can reach. Every response uses one envelope
 (`{ success, data, error }`).
 
+### Running against a real database
+
+The demo below uses in-memory fakes. To run the migrations and the auth domain
+against a real PostgreSQL 16 + Redis locally (requires Docker):
+
+```sh
+npm run db:up && npm run db:migrate   # start Postgres + Redis, apply V1–V13
+npm run test:integration              # RLS invariants + OTP sign-in on real stores
+```
+
+See [`db/README.md`](./db/README.md) and the first-run findings in
+[`docs/security/data-layer-validation-findings.md`](./docs/security/data-layer-validation-findings.md).
+Only the auth domain has real adapters so far; the other domains still use fakes.
+
 ### Running the demo
 
 A single Node process can serve the built SPA plus a **seeded in-memory API**
@@ -148,6 +162,9 @@ development guidance → HLD → LLD**.
 - [`docs/security/rls-authz-signoff-V3-V10.md`](./docs/security/rls-authz-signoff-V3-V10.md)
   — the Row-Level Security / authorization decisions across migrations V3–V10
   and their human sign-off status.
+- [`docs/security/data-layer-validation-findings.md`](./docs/security/data-layer-validation-findings.md)
+  — what the first run against a real PostgreSQL/Redis found (three defects
+  fixed, five open decisions) and its sign-off status.
 
 ### Conventions (for contributors)
 

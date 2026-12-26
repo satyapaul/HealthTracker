@@ -110,6 +110,8 @@ DoD NOT fully met:
 
 - The WP 0.4 DoD ("migrations apply to a throwaway Aurora; rollback tested") could **NOT** be executed in the current environment — no Docker, psql, local PostgreSQL, or Flyway CLI available. The migrations are authored and offline-validated but have **NOT** been applied against a real PostgreSQL/Aurora, and rollback has **NOT** been exercised. This apply+rollback verification is deferred to a DB-capable environment / CI (CodeBuild with Secrets Manager creds).
 
+> **Update:** the _apply_ half is now verified. V1–V13 apply cleanly on a local PostgreSQL 16 (`npm run db:up && npm run db:migrate`), and the WP 1.3 cross-patient RLS integration test runs (`npm run test:integration`). Rollback remains untestable (Flyway OSS has no undo). See [`docs/security/data-layer-validation-findings.md`](./security/data-layer-validation-findings.md) for what the first real-database run found.
+
 #### Phase 1 — WP 1.1 / 1.2 / 1.3 Status (as of current work)
 
 **WP 1.1 (Auth Lambda) — DONE (committed).**

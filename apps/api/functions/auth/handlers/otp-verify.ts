@@ -3,19 +3,33 @@
  *
  * Order of checks (LLD §3.1 errors):
  *  1. challenge missing              -> VALIDATION_ERROR (400)
- *  2. expired (now > expires_at)     -> OTP_EXPIRED (400)
- *  3. already at max attempts        -> invalidate -> OTP_MAX_ATTEMPTS (429)
- *  4. bcrypt mismatch                -> increment attempts -> INVALID_OTP (401)
- *     (if that increment hits max, the NEXT verify would be blocked)
- *  5. match                          -> mark verified, find-or-create user, session
+ *  2. already used (verified_at set) -> INVALID_OTP (401)   [single-use, spec §12]
+ *  3. expired (now > expires_at)     -> OTP_EXPIRED (400)
+ *  4. already at max attempts        -> invalidate -> OTP_MAX_ATTEMPTS (429)
+ *  5. bcrypt mismatch                -> increment attempts -> INVALID_OTP (401)
+ *     (if that increment hits max, the challenge is invalidated too)
+ *  6. match                          -> mark verified, find-or-create user, session
+ *
+ * TRANSACTION SEMANTICS (important): the failure paths in 4 and 5 WRITE
+ * (increment attempts / delete the challenge). If they threw from inside the
+ * transaction callback, a real database would ROLL BACK that write and the
+ * attempt counter would never advance — silently disabling the brute-force
+ * limit. In-memory fakes have no transactions, so unit tests cannot see this.
+ * Those paths therefore RETURN a failure value; the transaction commits; and
+ * the error is thrown only AFTER the commit.
  */
 import type { AuthDeps } from '../deps';
 import type { AuthRequest } from '../http';
 import type { OAuthProfile } from '../ports/oauth';
+import type { UserRecord } from '../ports/db';
 import { AppError, respondOk, type HttpResponse } from '../envelope';
 import { parseJsonBody, requireString } from '../http';
 import { resolveUserForIdentity } from '../services/identity';
-import { issueSession } from '../services/session';
+import { issueSession, type IssuedSession } from '../services/session';
+
+type VerifyOutcome =
+  | { ok: true; user: UserRecord; session: IssuedSession }
+  | { ok: false; error: AppError };
 
 export async function handleOtpVerify(deps: AuthDeps, req: AuthRequest): Promise<HttpResponse> {
   const body = parseJsonBody(req);
@@ -24,10 +38,16 @@ export async function handleOtpVerify(deps: AuthDeps, req: AuthRequest): Promise
 
   const now = deps.clock.now();
 
-  const result = await deps.db.transaction(async (repo) => {
+  const outcome = await deps.db.transaction(async (repo): Promise<VerifyOutcome> => {
     const challenge = await repo.findOtpChallenge(challengeId);
     if (!challenge) {
+      // No write has happened, so throwing (and rolling back) is safe here.
       throw new AppError('VALIDATION_ERROR', 'Unknown challenge', { field: 'challengeId' });
+    }
+
+    // Single-use: a code that already produced a session must never do so again.
+    if (challenge.verifiedAt) {
+      throw new AppError('INVALID_OTP', 'Incorrect OTP');
     }
 
     if (now.getTime() > challenge.expiresAt.getTime()) {
@@ -36,7 +56,10 @@ export async function handleOtpVerify(deps: AuthDeps, req: AuthRequest): Promise
 
     if (challenge.attempts >= deps.config.otpMaxAttempts) {
       await repo.invalidateOtpChallenge(challengeId);
-      throw new AppError('OTP_MAX_ATTEMPTS', 'Maximum OTP attempts exceeded');
+      return {
+        ok: false,
+        error: new AppError('OTP_MAX_ATTEMPTS', 'Maximum OTP attempts exceeded'),
+      };
     }
 
     const matches = await deps.hasher.compare(otp, challenge.otpHash);
@@ -44,9 +67,12 @@ export async function handleOtpVerify(deps: AuthDeps, req: AuthRequest): Promise
       const attempts = await repo.incrementOtpAttempts(challengeId);
       if (attempts >= deps.config.otpMaxAttempts) {
         await repo.invalidateOtpChallenge(challengeId);
-        throw new AppError('OTP_MAX_ATTEMPTS', 'Maximum OTP attempts exceeded');
+        return {
+          ok: false,
+          error: new AppError('OTP_MAX_ATTEMPTS', 'Maximum OTP attempts exceeded'),
+        };
       }
-      throw new AppError('INVALID_OTP', 'Incorrect OTP');
+      return { ok: false, error: new AppError('INVALID_OTP', 'Incorrect OTP') };
     }
 
     await repo.markOtpVerified(challengeId, now);
@@ -65,8 +91,14 @@ export async function handleOtpVerify(deps: AuthDeps, req: AuthRequest): Promise
       patientId: user.linkedPatientId,
     });
     const session = await issueSession(deps, repo, user);
-    return { user, session };
+    return { ok: true, user, session };
   });
+
+  // Transaction has committed (attempt counts / invalidation are durable).
+  if (!outcome.ok) {
+    throw outcome.error;
+  }
+  const result = outcome;
 
   await deps.audit.write({
     eventType: 'AUTH_LOGIN_OTP',

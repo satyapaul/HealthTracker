@@ -8,3 +8,12 @@ export {
   applyRlsContext,
   withRlsContext,
 } from './rls';
+export type { Pool, PoolClient } from './pg';
+export {
+  createPool,
+  asQueryRunner,
+  withTransaction,
+  setRlsContext,
+  withRlsTransaction,
+  assertNotPrivileged,
+} from './pg';

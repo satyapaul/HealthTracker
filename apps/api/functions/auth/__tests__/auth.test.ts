@@ -373,6 +373,27 @@ describe('POST /auth/otp/verify', () => {
     expect(b.db.otp.get(challengeId)?.verifiedAt).not.toBeNull();
   });
 
+  it('an OTP is single-use: replaying a verified code is rejected and mints no session', async () => {
+    const b = makeBundle();
+    const challengeId = await seedChallenge(b, '123456');
+    const verify = () =>
+      route(
+        b.deps,
+        req({
+          method: 'POST',
+          path: '/auth/otp/verify',
+          body: jsonBody({ challengeId, otp: '123456' }),
+        })
+      );
+
+    expect((await verify()).statusCode).toBe(200);
+    const sessionsAfterFirst = b.db.sessions.length;
+
+    const replay = await verify();
+    expect(replay.statusCode).toBe(401);
+    expect(parse(replay.body).error?.code).toBe('INVALID_OTP');
+    expect(b.db.sessions.length).toBe(sessionsAfterFirst); // no second session
+  });
   it('expired challenge -> OTP_EXPIRED (400)', async () => {
     const b = makeBundle();
     const challengeId = await seedChallenge(b, '123456');

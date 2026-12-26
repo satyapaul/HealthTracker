@@ -1,0 +1,62 @@
+# Local development stack: PostgreSQL 16 + Redis, plus a one-shot Flyway runner.
+#
+# THROWAWAY, LOCAL-ONLY. The credentials below are defaults for a disposable
+# container on localhost — never reuse them anywhere real. Real environments get
+# credentials from Secrets Manager (see conventions.md).
+#
+# Usage (this machine has the standalone `docker-compose` binary):
+#   docker-compose up -d postgres redis          # start the data stores
+#   docker-compose run --rm flyway migrate       # apply db/sql/V*.sql
+#   docker-compose run --rm flyway info          # show applied state
+#   docker-compose down -v                       # destroy everything incl. data
+#
+# Or use the npm wrappers: npm run db:up | db:migrate | db:info | db:down
+services:
+  postgres:
+    image: postgres:16
+    container_name: postopcare-postgres
+    environment:
+      # The master/migration user. A superuser, so it BYPASSES RLS — it is used
+      # only to run Flyway. Application code connects as postopcare_app.
+      POSTGRES_USER: postopcare_master
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-local-dev-only}
+      POSTGRES_DB: postopcare
+    ports:
+      - '5432:5432'
+    volumes:
+      - postopcare-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U postopcare_master -d postopcare']
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    container_name: postopcare-redis
+    ports:
+      - '6379:6379'
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  # One-shot: not started by `up`. Run with `docker-compose run --rm flyway <cmd>`.
+  flyway:
+    image: flyway/flyway:10
+    profiles: ['tools']
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      FLYWAY_URL: jdbc:postgresql://postgres:5432/postopcare
+      FLYWAY_USER: postopcare_master
+      FLYWAY_PASSWORD: ${POSTGRES_PASSWORD:-local-dev-only}
+    volumes:
+      - ./db/sql:/flyway/sql:ro
+      - ./db/flyway.conf:/flyway/conf/flyway.conf:ro
+    command: ['-configFiles=/flyway/conf/flyway.conf', 'migrate']
+
+volumes:
+  postopcare-pgdata:
