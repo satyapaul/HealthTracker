@@ -8,6 +8,8 @@ import type { HospitalConfig, HospitalDeps, PickerEntry } from './deps';
 import type { DbPort, HospitalRepository } from './ports/db';
 import type { PickerCache } from './ports/cache';
 import { consoleLogger } from './logger';
+import { createPool } from '@postopcare/common';
+import { makePgHospitalDbPort } from './adapters/pg';
 
 function notWiredDb(): DbPort {
   const fail = (): never => {
@@ -45,9 +47,12 @@ const DEFAULT_CONFIG: HospitalConfig = {
   pickerCacheTtlSeconds: 300,
 };
 
-export function buildDeps(_env: NodeJS.ProcessEnv = process.env): HospitalDeps {
+export function buildDeps(env: NodeJS.ProcessEnv = process.env): HospitalDeps {
+  // Real Postgres adapter when DATABASE_URL is provided (local dev /
+  // integration); otherwise the fail-fast not-wired stub is kept.
+  const pool = env.DATABASE_URL ? createPool({ connectionString: env.DATABASE_URL }) : null;
   return {
-    db: notWiredDb(),
+    db: pool ? makePgHospitalDbPort(pool) : notWiredDb(),
     pickerCache: noopCache(),
     logger: consoleLogger,
     config: { ...DEFAULT_CONFIG },

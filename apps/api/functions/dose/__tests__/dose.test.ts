@@ -8,6 +8,7 @@
 import { describe, it, expect } from 'vitest';
 import { route } from '../router';
 import type { DoseRequest, Principal } from '../http';
+import { DbConstraintError } from '@postopcare/common';
 import { makeBundle } from './fakes';
 
 function req(partial: Partial<DoseRequest> & Pick<DoseRequest, 'method' | 'path'>): DoseRequest {
@@ -289,5 +290,47 @@ describe('routing', () => {
     const b = makeBundle();
     const res = await route(b.deps, req({ method: 'GET', path: '/nope', principal: doctor('d1') }));
     expect(res.statusCode).toBe(404);
+  });
+});
+
+describe('DB constraint error mapping on review', () => {
+  const put = (b: ReturnType<typeof makeBundle>) =>
+    route(
+      b.deps,
+      req({
+        method: 'PUT',
+        path: `/followup/rows/${ROW}/response`,
+        principal: doctor('d1'),
+        body: JSON.stringify({ doctorPrescribedDoses: { neoral_tac: '3/2' }, additionalTests: [] }),
+      })
+    );
+  it('maps a unique violation on the response to 409 CONFLICT', async () => {
+    const b = makeBundle();
+    seedPendingRow(b);
+    b.db.insertResponseError = new DbConstraintError(
+      'unique',
+      'doctor_responses_follow_up_row_id_key'
+    );
+    const res = await put(b);
+    expect(res.statusCode).toBe(409);
+    expect(parse(res.body).error?.code).toBe('CONFLICT');
+    expect(res.body).not.toContain('doctor_responses_follow_up_row_id_key');
+  });
+  it('maps a foreign-key violation to 400 VALIDATION_ERROR', async () => {
+    const b = makeBundle();
+    seedPendingRow(b);
+    b.db.insertResponseError = new DbConstraintError('foreign_key', 'some_fk');
+    const res = await put(b);
+    expect(res.statusCode).toBe(400);
+    expect(parse(res.body).error?.code).toBe('VALIDATION_ERROR');
+    expect(res.body).not.toContain('some_fk');
+  });
+  it('leaves a non-constraint error as a 500 with no internals', async () => {
+    const b = makeBundle();
+    seedPendingRow(b);
+    b.db.insertResponseError = new Error('connection reset secret-detail');
+    const res = await put(b);
+    expect(res.statusCode).toBe(500);
+    expect(res.body).not.toContain('secret-detail');
   });
 });

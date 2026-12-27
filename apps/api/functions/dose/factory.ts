@@ -9,6 +9,8 @@ import type { DoseDeps } from './deps';
 import type { DbPort, DoseRepository } from './ports/db';
 import type { SystemCardPoster } from './ports/system-card';
 import { consoleLogger } from './logger';
+import { createPool } from '@postopcare/common';
+import { makePgDoseDbPort } from './adapters/pg';
 
 function notWiredDb(): DbPort {
   const fail = (): never => {
@@ -40,9 +42,12 @@ function noopSystemCardPoster(): SystemCardPoster {
   };
 }
 
-export function buildDeps(_env: NodeJS.ProcessEnv = process.env): DoseDeps {
+export function buildDeps(env: NodeJS.ProcessEnv = process.env): DoseDeps {
+  // Real Postgres adapter when DATABASE_URL is provided (local dev /
+  // integration); otherwise the fail-fast not-wired stub is kept.
+  const pool = env.DATABASE_URL ? createPool({ connectionString: env.DATABASE_URL }) : null;
   return {
-    db: notWiredDb(),
+    db: pool ? makePgDoseDbPort(pool) : notWiredDb(),
     systemCards: noopSystemCardPoster(),
     clock: { now: () => new Date() },
     ids: { uuid: () => randomUUID() },

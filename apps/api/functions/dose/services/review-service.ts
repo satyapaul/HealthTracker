@@ -19,6 +19,7 @@
  * service adds the role check and the status/duplicate guards; a doctor not
  * assigned to the patient simply cannot see the row (NOT_FOUND).
  */
+import { DbConstraintError } from '@postopcare/common';
 import { AppError } from '../envelope';
 import type { DoseDeps } from '../deps';
 import type { Principal } from '../http';
@@ -65,6 +66,16 @@ export interface ReviewResult {
   response: DoctorResponseRecord;
 }
 
+function mapConstraintError(err: unknown): never {
+  if (err instanceof DbConstraintError) {
+    if (err.kind === 'unique') {
+      throw new AppError('CONFLICT', 'This row has already been reviewed');
+    }
+    throw new AppError('VALIDATION_ERROR', 'A submitted value is not valid');
+  }
+  throw err;
+}
+
 /** Submit a doctor review for a pending follow-up row. */
 export async function submitReview(
   deps: DoseDeps,
@@ -75,59 +86,63 @@ export async function submitReview(
   const ctx = doctorContext(principal);
   const reviewedAt = deps.clock.now().toISOString();
 
-  const result = await deps.db.transaction(async (repo) => {
-    await repo.setSessionContext(ctx);
+  const result = await deps.db
+    .transaction(async (repo) => {
+      await repo.setSessionContext(ctx);
 
-    const row = await repo.findRowForReview(rowId);
-    if (!row) {
-      // Not assigned / does not exist — do not leak which.
-      throw new AppError('NOT_FOUND', 'Follow-up row not found');
-    }
-    if (row.status !== 'pending') {
-      throw new AppError('CONFLICT', 'Only a pending row can be reviewed');
-    }
-    if (await repo.responseExists(rowId)) {
-      throw new AppError('CONFLICT', 'This row has already been reviewed');
-    }
+      const row = await repo.findRowForReview(rowId);
+      if (!row) {
+        // Not assigned / does not exist — do not leak which.
+        throw new AppError('NOT_FOUND', 'Follow-up row not found');
+      }
+      if (row.status !== 'pending') {
+        throw new AppError('CONFLICT', 'Only a pending row can be reviewed');
+      }
+      if (await repo.responseExists(rowId)) {
+        throw new AppError('CONFLICT', 'This row has already been reviewed');
+      }
 
-    // Append a dose-change audit row per changed field.
-    const diffs = diffDoses(
-      cmd.doctorPrescribedDoses,
-      row.patientReportedDoses,
-      row.doctorPrescribedDoses
-    );
-    const doseChanges: DoseChangeRecord[] = [];
-    for (const d of diffs) {
-      const rec = await repo.insertDoseChange({
+      // Append a dose-change audit row per changed field.
+      const diffs = diffDoses(
+        cmd.doctorPrescribedDoses,
+        row.patientReportedDoses,
+        row.doctorPrescribedDoses
+      );
+      const doseChanges: DoseChangeRecord[] = [];
+      for (const d of diffs) {
+        const rec = await repo.insertDoseChange({
+          id: deps.ids.uuid(),
+          followUpRowId: rowId,
+          fieldName: d.fieldName,
+          oldValue: d.oldValue,
+          newValue: d.newValue,
+          changedBy: principal.userId,
+          changedAt: reviewedAt,
+          reason: cmd.doseChangeReason ?? null,
+        });
+        doseChanges.push(rec);
+      }
+
+      // Mark the row reviewed with the doctor's prescribed doses (distinct field).
+      await repo.markReviewed(rowId, cmd.doctorPrescribedDoses, principal.userId, reviewedAt);
+
+      // Append the structured response (one per row).
+      const response = await repo.insertResponse({
         id: deps.ids.uuid(),
         followUpRowId: rowId,
-        fieldName: d.fieldName,
-        oldValue: d.oldValue,
-        newValue: d.newValue,
-        changedBy: principal.userId,
-        changedAt: reviewedAt,
-        reason: cmd.doseChangeReason ?? null,
+        doctorId: principal.userId,
+        additionalTests: cmd.additionalTests,
+        additionalMedications: cmd.additionalMedications ?? null,
+        clinicalNotes: cmd.clinicalNotes ?? null,
+        nextFollowupIntervalDays: cmd.nextFollowupIntervalDays ?? null,
+        sentAt: reviewedAt,
       });
-      doseChanges.push(rec);
-    }
 
-    // Mark the row reviewed with the doctor's prescribed doses (distinct field).
-    await repo.markReviewed(rowId, cmd.doctorPrescribedDoses, principal.userId, reviewedAt);
-
-    // Append the structured response (one per row).
-    const response = await repo.insertResponse({
-      id: deps.ids.uuid(),
-      followUpRowId: rowId,
-      doctorId: principal.userId,
-      additionalTests: cmd.additionalTests,
-      additionalMedications: cmd.additionalMedications ?? null,
-      clinicalNotes: cmd.clinicalNotes ?? null,
-      nextFollowupIntervalDays: cmd.nextFollowupIntervalDays ?? null,
-      sentAt: reviewedAt,
-    });
-
-    return { response, doseChanges, patientId: row.patientId };
-  });
+      return { response, doseChanges, patientId: row.patientId };
+    })
+    // Mapped OUTSIDE the transaction callback: the whole review has already
+    // rolled back. unique = a concurrent/duplicate response for this row.
+    .catch(mapConstraintError);
 
   // Post the C-03 DoseChanged system card into the care-team chat thread.
   // Resilient side effect: a card failure must not fail the review. Only post

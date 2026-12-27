@@ -67,6 +67,8 @@ export class FakeDb implements DbPort, DoseRepository {
     reviewedBy: string;
     reviewedAt: string;
   }[] = [];
+  /** Test hook: error thrown by insertResponse (simulates a DB failure). */
+  public insertResponseError: Error | null = null;
   private ctx: SessionContext | null = null;
 
   seedRow(r: SeedRow): void {
@@ -136,6 +138,7 @@ export class FakeDb implements DbPort, DoseRepository {
   }
 
   async insertResponse(input: NewDoctorResponseInput): Promise<DoctorResponseRecord> {
+    if (this.insertResponseError) throw this.insertResponseError;
     const rec: DoctorResponseRecord = { ...input };
     this.responses.set(input.followUpRowId, rec);
     return { ...rec };
