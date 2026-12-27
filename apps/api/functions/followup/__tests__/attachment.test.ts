@@ -7,6 +7,7 @@
 import { describe, it, expect } from 'vitest';
 import { route } from '../router';
 import type { FollowupRequest, Principal } from '../http';
+import { DbConstraintError } from '@postopcare/common';
 import { makeBundle } from './fakes';
 
 function req(
@@ -308,5 +309,41 @@ describe('GET .../attachments (list)', () => {
       req({ method: 'GET', path: LIST(id), principal: patient('p2') })
     );
     expect(res.statusCode).toBe(404);
+  });
+});
+
+describe('confirm: DB constraint errors map to 4xx', () => {
+  it('a duplicate object key (unique violation) becomes 409 CONFLICT', async () => {
+    const b = makeBundle();
+    const id = seedRow(b, 'draft');
+    const pre = await route(
+      b.deps,
+      req({
+        method: 'POST',
+        path: PRESIGN(id),
+        principal: patient('p1'),
+        body: JSON.stringify({
+          filename: 'labs.pdf',
+          mimeType: 'application/pdf',
+          fileSizeBytes: 100,
+        }),
+      })
+    );
+    const objectKey = (parse(pre.body).data as Record<string, string>).objectKey;
+    b.s3.markUploaded(objectKey);
+    b.db.insertAttachment = async () => {
+      throw new DbConstraintError('unique', 'attachments_object_key_key');
+    };
+    const res = await route(
+      b.deps,
+      req({
+        method: 'POST',
+        path: CONFIRM(id),
+        principal: patient('p1'),
+        body: JSON.stringify({ objectKey, filename: 'labs.pdf' }),
+      })
+    );
+    expect(res.statusCode).toBe(409);
+    expect(parse(res.body).error?.code).toBe('CONFLICT');
   });
 });

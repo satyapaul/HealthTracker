@@ -15,6 +15,7 @@
  *  - One row per (patient, pp_date).
  *  - No PHI in logs or error messages; all DB work runs under RLS context.
  */
+import { DbConstraintError } from '@postopcare/common';
 import { AppError } from '../envelope';
 import type { FollowupDeps } from '../deps';
 import type { Principal } from '../http';
@@ -46,6 +47,22 @@ function patientSessionContext(principal: Principal): { ctx: SessionContext; pat
     ctx: { userId: principal.userId, role: principal.role, patientId },
     patientId,
   };
+}
+
+/**
+ * Map a PHI-free DB constraint error (thrown by the adapter, after the
+ * transaction rolled back) to a 4xx. Anything else is re-thrown unchanged (5xx).
+ */
+function mapConstraintError(err: unknown): never {
+  if (err instanceof DbConstraintError) {
+    if (err.kind === 'unique') {
+      throw new AppError('CONFLICT', 'A follow-up row already exists for this date', {
+        field: 'ppDate',
+      });
+    }
+    throw new AppError('VALIDATION_ERROR', 'A submitted value is not valid');
+  }
+  throw err;
 }
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -88,7 +105,11 @@ export async function createDraft(
       field: 'engagementHospitalId',
     });
   }
-  const hospital = await deps.hospital.resolveForEngagement(patientId, cmd.engagementHospitalId);
+  const hospital = await deps.hospital.resolveForEngagement(
+    patientId,
+    cmd.engagementHospitalId,
+    ctx
+  );
   if (!hospital) {
     throw new AppError('VALIDATION_ERROR', 'Selected hospital is not valid for this engagement', {
       field: 'engagementHospitalId',
@@ -108,15 +129,17 @@ export async function createDraft(
     engagementHospitalName: hospital.name,
   };
 
-  const row = await deps.db.transaction(async (repo) => {
-    await repo.setSessionContext(ctx);
-    if (await repo.existsForDate(patientId, ppDate)) {
-      throw new AppError('CONFLICT', 'A follow-up row already exists for this date', {
-        field: 'ppDate',
-      });
-    }
-    return repo.createRow(input);
-  });
+  const row = await deps.db
+    .transaction(async (repo) => {
+      await repo.setSessionContext(ctx);
+      if (await repo.existsForDate(patientId, ppDate)) {
+        throw new AppError('CONFLICT', 'A follow-up row already exists for this date', {
+          field: 'ppDate',
+        });
+      }
+      return repo.createRow(input);
+    })
+    .catch(mapConstraintError);
 
   deps.logger.info('followup.row.created', {
     rowId: row.id,
@@ -162,7 +185,11 @@ export async function updateDraft(
 
   // A hospital change re-resolves the snapshot.
   if (cmd.engagementHospitalId !== undefined) {
-    const hospital = await deps.hospital.resolveForEngagement(patientId, cmd.engagementHospitalId);
+    const hospital = await deps.hospital.resolveForEngagement(
+      patientId,
+      cmd.engagementHospitalId,
+      ctx
+    );
     if (!hospital) {
       throw new AppError('VALIDATION_ERROR', 'Selected hospital is not valid for this engagement', {
         field: 'engagementHospitalId',
@@ -176,10 +203,12 @@ export async function updateDraft(
     throw new AppError('VALIDATION_ERROR', 'No updatable fields were provided');
   }
 
-  const row = await deps.db.transaction(async (repo) => {
-    await repo.setSessionContext(ctx);
-    return repo.updateRow(id, update);
-  });
+  const row = await deps.db
+    .transaction(async (repo) => {
+      await repo.setSessionContext(ctx);
+      return repo.updateRow(id, update);
+    })
+    .catch(mapConstraintError);
 
   if (!row) {
     throw new AppError('NOT_FOUND', 'Draft follow-up row not found');

@@ -7,6 +7,7 @@
 import { describe, it, expect } from 'vitest';
 import { route } from '../router';
 import type { PatientRequest, Principal } from '../http';
+import { DbConstraintError } from '@postopcare/common';
 import { makeBundle } from './fakes';
 
 function req(
@@ -377,5 +378,63 @@ describe('routing', () => {
     const b = makeBundle();
     const res = await route(b.deps, req({ method: 'GET', path: '/nope', principal: admin }));
     expect(res.statusCode).toBe(404);
+  });
+});
+
+describe('DB constraint errors map to 4xx (never a raw 500)', () => {
+  it('create: a unique violation raised by the repository becomes 409 CONFLICT', async () => {
+    const b = makeBundle();
+    b.db.createPatient = async () => {
+      throw new DbConstraintError('unique', 'patients_max_id_key');
+    };
+    const res = await route(
+      b.deps,
+      req({ method: 'POST', path: '/patients', principal: admin, body: fullChartBody() })
+    );
+    expect(res.statusCode).toBe(409);
+    const body = parse(res.body);
+    expect(body.error?.code).toBe('CONFLICT');
+    expect(body.error?.details).toEqual({ field: 'maxId' });
+  });
+  it('create: a foreign-key violation becomes 400 VALIDATION_ERROR with no values', async () => {
+    const b = makeBundle();
+    b.db.createPatient = async () => {
+      throw new DbConstraintError('foreign_key', 'fk_patients_procedure_hospital');
+    };
+    const res = await route(
+      b.deps,
+      req({ method: 'POST', path: '/patients', principal: admin, body: fullChartBody() })
+    );
+    expect(res.statusCode).toBe(400);
+    expect(parse(res.body).error?.code).toBe('VALIDATION_ERROR');
+    expect(res.body).not.toContain('SHMS.750590');
+  });
+  it('update: invalid input raised by the repository becomes 400 VALIDATION_ERROR', async () => {
+    const b = makeBundle();
+    b.db.updatePatient = async () => {
+      throw new DbConstraintError('invalid_input', null);
+    };
+    const res = await route(
+      b.deps,
+      req({
+        method: 'PATCH',
+        path: '/patients/patient-uuid-1',
+        principal: admin,
+        body: JSON.stringify({ diagnosis: 'x' }),
+      })
+    );
+    expect(res.statusCode).toBe(400);
+    expect(parse(res.body).error?.code).toBe('VALIDATION_ERROR');
+  });
+  it('a non-constraint error still surfaces as a 500', async () => {
+    const b = makeBundle();
+    b.db.createPatient = async () => {
+      throw new Error('connection reset');
+    };
+    const res = await route(
+      b.deps,
+      req({ method: 'POST', path: '/patients', principal: admin, body: fullChartBody() })
+    );
+    expect(res.statusCode).toBe(500);
   });
 });

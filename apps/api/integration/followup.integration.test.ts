@@ -1,0 +1,701 @@
+/**
+ * Follow-up domain against REAL PostgreSQL. Drives the actual followup Lambda
+ * handler (`handlerWithDeps`) with the real pg repository + the real pg hospital
+ * lookup (through `DbHospitalPort`), connecting as `postopcare_app` (subject to
+ * RLS). Only S3, the upload-intent cache, the reminder canceller and the system
+ * card poster are in-memory (out of scope; the last two are spies that also
+ * prove they run AFTER the submit committed). Fixtures are seeded/cleaned with
+ * the superuser pool; every id is random so runs never collide.
+ */
+import { randomUUID } from 'node:crypto';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { assertNotPrivileged, type Pool } from '@postopcare/common';
+import { handlerWithDeps } from '../functions/followup';
+import { makePgFollowupDbPort, makePgHospitalLookup } from '../functions/followup/adapters/pg';
+import { DbHospitalPort } from '../functions/followup/ports/hospital';
+import type { DbPort } from '../functions/followup/ports/db';
+import type { FollowupDeps } from '../functions/followup/deps';
+import {
+  FakeS3,
+  FakeUploadIntentCache,
+  defaultConfig,
+} from '../functions/followup/__tests__/fakes';
+import { VIRTUAL_HOSPITAL_ID, makeAdminPool, makeAppPool, rows } from './db';
+
+const run = randomUUID().slice(0, 8);
+const SUBMIT_TIME = new Date('2026-07-01T10:20:30.000Z');
+const id = {
+  adminUser: randomUUID(),
+  doctor1: randomUUID(), // primary doctor of A, B; assigned to A only
+  doctor2: randomUUID(), // assigned to nobody
+  patientUserA: randomUUID(),
+  patientUserB: randomUUID(),
+  patientUserN: randomUUID(),
+  patientA: randomUUID(), // primary doctor1
+  patientB: randomUUID(), // primary doctor1
+  patientN: randomUUID(), // no primary doctor
+  hospAffiliated: randomUUID(),
+  hospInactiveAffiliation: randomUUID(),
+  hospUnaffiliated: randomUUID(),
+  hospInactive: randomUUID(),
+};
+const ALL_HOSPITALS = [
+  id.hospAffiliated,
+  id.hospInactiveAffiliation,
+  id.hospUnaffiliated,
+  id.hospInactive,
+];
+
+type Principal = { userId: string; role: string; patientId?: string };
+const as = {
+  admin: (): Principal => ({ userId: id.adminUser, role: 'admin' }),
+  doctor1: (): Principal => ({ userId: id.doctor1, role: 'doctor' }),
+  doctor2: (): Principal => ({ userId: id.doctor2, role: 'doctor' }),
+  patientA: (): Principal => ({
+    userId: id.patientUserA,
+    role: 'patient',
+    patientId: id.patientA,
+  }),
+  patientB: (): Principal => ({
+    userId: id.patientUserB,
+    role: 'patient',
+    patientId: id.patientB,
+  }),
+  patientN: (): Principal => ({
+    userId: id.patientUserN,
+    role: 'patient',
+    patientId: id.patientN,
+  }),
+};
+
+let admin: Pool;
+let app: Pool;
+let handler: ReturnType<typeof handlerWithDeps>;
+let racyHandler: ReturnType<typeof handlerWithDeps>;
+const s3 = new FakeS3();
+const intents = new FakeUploadIntentCache();
+/** What the spies observed in the DB at the moment they were invoked. */
+const reminderCalls: { rowId: string; statusSeenByAdmin: string | null }[] = [];
+const cardCalls: { rowId: string; hospitalName: string; statusSeenByAdmin: string | null }[] = [];
+
+async function statusOf(rowId: string): Promise<string | null> {
+  const [r] = await rows<{ status: string }>(
+    admin,
+    'SELECT status FROM follow_up_rows WHERE id = $1',
+    [rowId]
+  );
+  return r?.status ?? null;
+}
+
+async function callWith(
+  h: ReturnType<typeof handlerWithDeps>,
+  method: string,
+  path: string,
+  principal: Principal,
+  body?: unknown
+) {
+  const res = await h({
+    httpMethod: method,
+    path,
+    headers: {},
+    body: body === undefined ? null : JSON.stringify(body),
+    requestContext: { authorizer: { lambda: { ...principal } } },
+  });
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const json = JSON.parse(res.body) as Record<string, any>;
+  return { status: res.statusCode, json, raw: res.body };
+}
+const call = (method: string, path: string, principal: Principal, body?: unknown) =>
+  callWith(handler, method, path, principal, body);
+
+/** A full §7.2.1 payload exercising all three JSONB groups + weight + comments. */
+const fullBody = (ppDate: string, hospitalId: string = VIRTUAL_HOSPITAL_ID) => ({
+  ppDate,
+  engagementHospitalId: hospitalId,
+  labValues: {
+    hb: 10.2,
+    tlc: 5.4,
+    plt: 180,
+    afp: 2.1,
+    inr: 1.1,
+    ptt: 30,
+    bilirubin_total: 0.9,
+    bilirubin_direct: 0.3,
+    sgot: 45,
+    sgpt: 38,
+    alk_phos: 210,
+    ggt: 32,
+    albumin: 3.8,
+    na_k: '136/4.2',
+    urea: 28,
+    creatinine: 0.6,
+    hba1c: 5.2,
+  },
+  drugLevels: { tac_level: 8.12, evo_level: 3.4 },
+  patientReportedDoses: { neoral_tac: '2/2', everolimus: '1/0', aza_mpa: '1/1', pred: '5' },
+  weightKg: 14.5,
+  notes: 'Feeling well',
+});
+
+async function seedRow(
+  patientId: string,
+  ppDate: string,
+  status: 'draft' | 'pending',
+  labs = '{"hb":10}'
+): Promise<string> {
+  const rowId = randomUUID();
+  await admin.query(
+    `INSERT INTO follow_up_rows
+       (id, patient_id, pp_date, status, lab_values, engagement_hospital_id, engagement_hospital_name)
+     VALUES ($1,$2,$3,$4,$5::jsonb,$6,'Virtual')`,
+    [rowId, patientId, ppDate, status, labs, VIRTUAL_HOSPITAL_ID]
+  );
+  return rowId;
+}
+
+beforeAll(async () => {
+  admin = makeAdminPool();
+  app = makeAppPool();
+  await assertNotPrivileged(app);
+  const pgDb = makePgFollowupDbPort(app);
+  const common = {
+    hospital: new DbHospitalPort(makePgHospitalLookup(app)),
+    s3,
+    uploadIntents: intents,
+    reminders: {
+      cancelPendingForFollowup: async (_p: string, rowId: string) => {
+        reminderCalls.push({ rowId, statusSeenByAdmin: await statusOf(rowId) });
+        return { milestoneId: null, cancelledCount: 0 };
+      },
+    },
+    systemCards: {
+      postFollowUpSubmitted: async (i: {
+        followUpRowId: string;
+        engagementHospitalName: string;
+      }) => {
+        cardCalls.push({
+          rowId: i.followUpRowId,
+          hospitalName: i.engagementHospitalName,
+          statusSeenByAdmin: await statusOf(i.followUpRowId),
+        });
+      },
+    },
+    clock: { now: () => SUBMIT_TIME },
+    ids: { uuid: () => randomUUID() },
+    logger: { info: () => {}, warn: () => {}, error: () => {} },
+    config: { ...defaultConfig },
+  };
+  const deps: FollowupDeps = { db: pgDb, ...common };
+  handler = handlerWithDeps(deps);
+  // Same real adapters, but the friendly existsForDate pre-check always says
+  // "no", so a duplicate date can only be stopped by the DB UNIQUE constraint.
+  const racyDb: DbPort = {
+    transaction: (fn) =>
+      pgDb.transaction((repo) => {
+        repo.existsForDate = async () => false;
+        return fn(repo);
+      }),
+  };
+  racyHandler = handlerWithDeps({ ...deps, db: racyDb });
+
+  const email = (u: string) => `${u}@followup-it.invalid`;
+  const users = [
+    id.adminUser,
+    id.doctor1,
+    id.doctor2,
+    id.patientUserA,
+    id.patientUserB,
+    id.patientUserN,
+  ];
+  await admin.query(
+    `INSERT INTO users (id, role, display_name, email) VALUES
+       ($1,'admin','IT Admin',$7), ($2,'doctor','IT Doctor 1',$8), ($3,'doctor','IT Doctor 2',$9),
+       ($4,'patient','IT PU A',$10), ($5,'patient','IT PU B',$11), ($6,'patient','IT PU N',$12)`,
+    [...users, ...users.map(email)]
+  );
+  await admin.query(
+    `INSERT INTO hospitals (id, hospital_code, hospital_name, hospital_type, status, created_by) VALUES
+       ($1,$5,'IT Affiliated','general','active','00000000-0000-0000-0000-000000000001'),
+       ($2,$6,'IT InactiveAff','general','active','00000000-0000-0000-0000-000000000001'),
+       ($3,$7,'IT Unaffiliated','general','active','00000000-0000-0000-0000-000000000001'),
+       ($4,$8,'IT Inactive','general','inactive','00000000-0000-0000-0000-000000000001')`,
+    [...ALL_HOSPITALS, ...ALL_HOSPITALS.map((_, i) => `ITF${i}-${run}`)]
+  );
+  // doctor1: active at hospAffiliated, INACTIVE at hospInactiveAffiliation,
+  // ACTIVE at hospInactive (the hospital itself is inactive).
+  await admin.query(
+    `INSERT INTO hospital_doctor_affiliations (doctor_id, hospital_id, status, granted_by) VALUES
+       ($1,$2,'active',$5), ($1,$3,'inactive',$5), ($1,$4,'active',$5)`,
+    [id.doctor1, id.hospAffiliated, id.hospInactiveAffiliation, id.hospInactive, id.adminUser]
+  );
+  await admin.query(
+    `INSERT INTO patients (id, name, max_id, primary_doctor_id) VALUES
+       ($1,'FU Pat A',$4,$7), ($2,'FU Pat B',$5,$7), ($3,'FU Pat N',$6,NULL)`,
+    [id.patientA, id.patientB, id.patientN, `FU-A-${run}`, `FU-B-${run}`, `FU-N-${run}`, id.doctor1]
+  );
+  await admin.query(
+    `INSERT INTO doctor_patient_assignments (doctor_id, patient_id, assigned_by) VALUES ($1,$2,$3)`,
+    [id.doctor1, id.patientA, id.adminUser]
+  );
+});
+
+afterAll(async () => {
+  // Cascades remove follow_up_rows, attachments and assignments.
+  await admin.query('DELETE FROM patients WHERE id = ANY($1)', [
+    [id.patientA, id.patientB, id.patientN],
+  ]);
+  await admin.query('DELETE FROM hospital_doctor_affiliations WHERE doctor_id = $1', [id.doctor1]);
+  await admin.query('DELETE FROM hospitals WHERE id = ANY($1)', [ALL_HOSPITALS]);
+  await admin.query('DELETE FROM users WHERE id = ANY($1)', [
+    [id.adminUser, id.doctor1, id.doctor2, id.patientUserA, id.patientUserB, id.patientUserN],
+  ]);
+  await app.end();
+  await admin.end();
+});
+
+describe('draft create persists the full §7.2.1 field catalog', () => {
+  it('stores every JSONB group, weight, notes and the hospital snapshot', async () => {
+    const r = await call('POST', '/followup/rows', as.patientA(), fullBody('2026-06-01'));
+    expect(r.status).toBe(201);
+    const d = r.json.data;
+    expect(d).toMatchObject({
+      patientId: id.patientA,
+      ppDate: '2026-06-01',
+      status: 'draft',
+      weightKg: 14.5,
+      notes: 'Feeling well',
+      engagementHospitalId: VIRTUAL_HOSPITAL_ID,
+      submittedAt: null,
+    });
+    expect(d.labValues).toMatchObject({ hb: 10.2, na_k: '136/4.2', hba1c: 5.2 });
+
+    const [row] = await rows<Record<string, unknown>>(
+      admin,
+      `SELECT to_char(pp_date,'YYYY-MM-DD') AS pp_date, status, lab_values, drug_levels,
+              patient_reported_doses, weight_kg::float8 AS weight_kg, notes,
+              engagement_hospital_id, engagement_hospital_name, submitted_at
+         FROM follow_up_rows WHERE id = $1`,
+      [d.id]
+    );
+    const body = fullBody('2026-06-01');
+    expect(row).toMatchObject({
+      pp_date: '2026-06-01',
+      status: 'draft',
+      lab_values: body.labValues,
+      drug_levels: body.drugLevels,
+      patient_reported_doses: body.patientReportedDoses,
+      weight_kg: 14.5,
+      notes: 'Feeling well',
+      engagement_hospital_id: VIRTUAL_HOSPITAL_ID,
+      submitted_at: null,
+    });
+    // The snapshot is the authoritative name from the hospitals table.
+    const [h] = await rows<{ hospital_name: string }>(
+      admin,
+      'SELECT hospital_name FROM hospitals WHERE id = $1',
+      [VIRTUAL_HOSPITAL_ID]
+    );
+    expect(row.engagement_hospital_name).toBe(h.hospital_name);
+  });
+
+  it('allows partial entry (one lab value, no weight)', async () => {
+    const r = await call('POST', '/followup/rows', as.patientA(), {
+      ppDate: '2026-06-02',
+      engagementHospitalId: VIRTUAL_HOSPITAL_ID,
+      labValues: { hb: 9 },
+    });
+    expect(r.status).toBe(201);
+    expect(r.json.data.weightKg).toBeNull();
+    expect(r.json.data.drugLevels).toEqual({});
+  });
+
+  it('a draft can be edited (JSONB + weight + hospital + date) and the change persists', async () => {
+    const c = await call('POST', '/followup/rows', as.patientA(), fullBody('2026-06-03'));
+    const rowId = c.json.data.id;
+    const r = await call('PATCH', `/followup/rows/${rowId}`, as.patientA(), {
+      labValues: { hb: 12.5 },
+      weightKg: 15,
+      notes: 'edited',
+      ppDate: '2026-06-04',
+      engagementHospitalId: id.hospAffiliated,
+    });
+    expect(r.status).toBe(200);
+    const [row] = await rows<Record<string, unknown>>(
+      admin,
+      `SELECT lab_values, weight_kg::float8 AS weight_kg, notes,
+              to_char(pp_date,'YYYY-MM-DD') AS pp_date, engagement_hospital_name
+         FROM follow_up_rows WHERE id = $1`,
+      [rowId]
+    );
+    expect(row).toMatchObject({
+      lab_values: { hb: 12.5 },
+      weight_kg: 15,
+      notes: 'edited',
+      pp_date: '2026-06-04',
+      engagement_hospital_name: 'IT Affiliated',
+    });
+  });
+});
+
+describe('submit: draft -> pending', () => {
+  it('transitions to pending, stamps submitted_at, and runs side effects after commit', async () => {
+    const c = await call('POST', '/followup/rows', as.patientA(), fullBody('2026-07-01'));
+    const rowId = c.json.data.id;
+    const r = await call('PUT', `/followup/rows/${rowId}/submit`, as.patientA());
+    expect(r.status).toBe(200);
+    expect(r.json.data.status).toBe('pending');
+    expect(r.json.data.submittedAt).toBe(SUBMIT_TIME.toISOString());
+    const [row] = await rows<{ status: string; submitted_at: Date }>(
+      admin,
+      'SELECT status, submitted_at FROM follow_up_rows WHERE id = $1',
+      [rowId]
+    );
+    expect(row.status).toBe('pending');
+    expect(row.submitted_at.toISOString()).toBe(SUBMIT_TIME.toISOString());
+    // The reminder cancellation and the system card saw the COMMITTED row.
+    expect(reminderCalls.find((x) => x.rowId === rowId)?.statusSeenByAdmin).toBe('pending');
+    expect(cardCalls.find((x) => x.rowId === rowId)).toMatchObject({
+      hospitalName: r.json.data.engagementHospitalName,
+      statusSeenByAdmin: 'pending',
+    });
+  });
+
+  it('a second submit is rejected (409) and does not change the row', async () => {
+    const rowId = await seedRow(id.patientA, '2026-07-02', 'pending');
+    const r = await call('PUT', `/followup/rows/${rowId}/submit`, as.patientA());
+    expect(r.status).toBe(409);
+    expect(await statusOf(rowId)).toBe('pending');
+  });
+
+  it('submit with no lab values is a 400 and the row stays a draft', async () => {
+    const rowId = await seedRow(id.patientA, '2026-07-03', 'draft', '{}');
+    const r = await call('PUT', `/followup/rows/${rowId}/submit`, as.patientA());
+    expect(r.status).toBe(400);
+    expect(await statusOf(rowId)).toBe('draft');
+  });
+
+  it('a malformed row id is a 404, not a 500', async () => {
+    const r = await call('PUT', '/followup/rows/not-a-uuid/submit', as.patientA());
+    expect(r.status).toBe(404);
+    const g = await call('GET', '/followup/rows/not-a-uuid', as.patientA());
+    expect(g.status).toBe(404);
+  });
+});
+
+describe('engagement hospital rules (real hospitals + affiliations under RLS)', () => {
+  const create = (ppDate: string, principal: Principal, body: Record<string, unknown>) =>
+    call('POST', '/followup/rows', principal, { ...fullBody(ppDate), ...body });
+
+  it('rejects a submission without engagementHospitalId and writes nothing', async () => {
+    const body: Record<string, unknown> = fullBody('2026-08-01');
+    delete body.engagementHospitalId;
+    const r = await call('POST', '/followup/rows', as.patientA(), body);
+    expect(r.status).toBe(400);
+    expect(r.json.error.code).toBe('VALIDATION_ERROR');
+    const [c] = await rows<{ n: string }>(
+      admin,
+      `SELECT count(*)::text AS n FROM follow_up_rows WHERE patient_id = $1 AND pp_date = '2026-08-01'`,
+      [id.patientA]
+    );
+    expect(c.n).toBe('0');
+  });
+
+  it('accepts the Virtual Hospital', async () => {
+    const r = await create('2026-08-02', as.patientA(), {});
+    expect(r.status).toBe(201);
+  });
+
+  it("accepts an active affiliation of the patient's primary doctor", async () => {
+    const r = await create('2026-08-03', as.patientA(), {
+      engagementHospitalId: id.hospAffiliated,
+    });
+    expect(r.status).toBe(201);
+    expect(r.json.data.engagementHospitalName).toBe('IT Affiliated');
+  });
+
+  it.each([
+    ['an inactive affiliation', () => id.hospInactiveAffiliation],
+    ['a hospital the doctor is not affiliated with', () => id.hospUnaffiliated],
+    ['an inactive hospital', () => id.hospInactive],
+    ['a nonexistent hospital', () => randomUUID()],
+    ['a malformed hospital id', () => 'not-a-uuid'],
+  ])('rejects %s with 400', async (_name, hospital) => {
+    const r = await create('2026-08-04', as.patientA(), { engagementHospitalId: hospital() });
+    expect(r.status).toBe(400);
+    expect(r.json.error.code).toBe('VALIDATION_ERROR');
+  });
+
+  it('rejects a non-Virtual hospital for a patient with no primary doctor, accepts Virtual', async () => {
+    const bad = await create('2026-08-05', as.patientN(), {
+      engagementHospitalId: id.hospAffiliated,
+    });
+    expect(bad.status).toBe(400);
+    const ok = await create('2026-08-05', as.patientN(), {});
+    expect(ok.status).toBe(201);
+  });
+
+  it('a patient cannot borrow ANOTHER patient doctor affiliations (RLS-scoped lookup)', async () => {
+    // patient N has no primary doctor; even though hospAffiliated is affiliated
+    // with doctor1, the lookup must resolve N's own primary doctor (none).
+    const r = await create('2026-08-06', as.patientN(), {
+      engagementHospitalId: id.hospAffiliated,
+    });
+    expect(r.status).toBe(400);
+  });
+
+  it('editing a draft re-validates the hospital', async () => {
+    const c = await create('2026-08-07', as.patientA(), {});
+    const bad = await call('PATCH', `/followup/rows/${c.json.data.id}`, as.patientA(), {
+      engagementHospitalId: id.hospUnaffiliated,
+    });
+    expect(bad.status).toBe(400);
+  });
+});
+
+describe('duplicate (patient_id, pp_date)', () => {
+  it('is rejected with 409 by the pre-check', async () => {
+    const first = await call('POST', '/followup/rows', as.patientA(), fullBody('2026-09-01'));
+    expect(first.status).toBe(201);
+    const dup = await call('POST', '/followup/rows', as.patientA(), fullBody('2026-09-01'));
+    expect(dup.status).toBe(409);
+    expect(dup.json.error.code).toBe('CONFLICT');
+  });
+
+  it('is rejected with 409 (not a raw 500) when only the DB constraint can stop it', async () => {
+    const first = await callWith(
+      racyHandler,
+      'POST',
+      '/followup/rows',
+      as.patientA(),
+      fullBody('2026-09-02')
+    );
+    expect(first.status).toBe(201);
+    const dup = await callWith(
+      racyHandler,
+      'POST',
+      '/followup/rows',
+      as.patientA(),
+      fullBody('2026-09-02')
+    );
+    expect(dup.status).toBe(409);
+    expect(dup.json.error.code).toBe('CONFLICT');
+    expect(dup.raw).not.toContain('2026-09-02-');
+    expect(dup.raw).not.toContain(id.patientA); // pg detail (Key (...)=(...)) never leaks
+  });
+
+  it('two concurrent creates for the same date yield exactly one 201 and one 409', async () => {
+    const results = await Promise.all([
+      callWith(racyHandler, 'POST', '/followup/rows', as.patientA(), fullBody('2026-09-03')),
+      callWith(racyHandler, 'POST', '/followup/rows', as.patientA(), fullBody('2026-09-03')),
+    ]);
+    expect(results.map((r) => r.status).sort()).toEqual([201, 409]);
+  });
+
+  it('moving a draft onto an existing date is 409, and the same date for ANOTHER patient is fine', async () => {
+    const a = await call('POST', '/followup/rows', as.patientA(), fullBody('2026-09-04'));
+    const b = await call('POST', '/followup/rows', as.patientA(), fullBody('2026-09-05'));
+    const clash = await call('PATCH', `/followup/rows/${b.json.data.id}`, as.patientA(), {
+      ppDate: '2026-09-04',
+    });
+    expect(clash.status).toBe(409);
+    expect(a.status).toBe(201);
+    const other = await call('POST', '/followup/rows', as.patientB(), fullBody('2026-09-04'));
+    expect(other.status).toBe(201);
+  });
+});
+
+describe('invalid values are 400s, not raw 500s', () => {
+  it('an out-of-range calendar date (2026-02-31)', async () => {
+    const r = await call('POST', '/followup/rows', as.patientA(), fullBody('2026-02-31'));
+    expect(r.status).toBe(400);
+    expect(r.json.error.code).toBe('VALIDATION_ERROR');
+  });
+
+  it('a weight that overflows NUMERIC(5,2)', async () => {
+    const r = await call('POST', '/followup/rows', as.patientA(), {
+      ...fullBody('2026-10-01'),
+      weightKg: 1_000_000,
+    });
+    expect(r.status).toBe(400);
+    expect(r.json.error.code).toBe('VALIDATION_ERROR');
+  });
+});
+
+describe('patient isolation + draft-only edits', () => {
+  it('a patient cannot edit a submitted row (404) and the row is unchanged', async () => {
+    const rowId = await seedRow(id.patientA, '2026-11-01', 'pending');
+    const r = await call('PATCH', `/followup/rows/${rowId}`, as.patientA(), { notes: 'tamper' });
+    expect(r.status).toBe(404);
+    const [row] = await rows<{ notes: string | null }>(
+      admin,
+      'SELECT notes FROM follow_up_rows WHERE id = $1',
+      [rowId]
+    );
+    expect(row.notes).toBeNull();
+  });
+
+  it("a patient cannot read, edit or submit another patient's row, and their list excludes it", async () => {
+    const rowB = await seedRow(id.patientB, '2026-11-02', 'draft');
+    expect((await call('GET', `/followup/rows/${rowB}`, as.patientA())).status).toBe(404);
+    expect(
+      (await call('PATCH', `/followup/rows/${rowB}`, as.patientA(), { notes: 'x' })).status
+    ).toBe(404);
+    expect((await call('PUT', `/followup/rows/${rowB}/submit`, as.patientA())).status).toBe(404);
+    expect(await statusOf(rowB)).toBe('draft');
+    const list = await call('GET', '/followup/rows', as.patientA());
+    expect(list.status).toBe(200);
+    const ids = list.json.data.rows.map((x: { id: string }) => x.id);
+    expect(ids).not.toContain(rowB);
+    expect(
+      list.json.data.rows.every((x: { patientId: string }) => x.patientId === id.patientA)
+    ).toBe(true);
+  });
+
+  it('the own-rows list is newest pp_date first', async () => {
+    const list = await call('GET', '/followup/rows', as.patientA());
+    const dates: string[] = list.json.data.rows.map((x: { ppDate: string }) => x.ppDate);
+    expect(dates.length).toBeGreaterThan(3);
+    expect([...dates].sort().reverse()).toEqual(dates);
+  });
+});
+
+describe('GET /followup/patients/{id}/rows (doctor/admin chart read)', () => {
+  it('an assigned doctor sees that patient rows, newest first', async () => {
+    const r = await call('GET', `/followup/patients/${id.patientA}/rows`, as.doctor1());
+    expect(r.status).toBe(200);
+    const rs = r.json.data.rows as { patientId: string; ppDate: string }[];
+    expect(rs.length).toBeGreaterThan(0);
+    expect(rs.every((x) => x.patientId === id.patientA)).toBe(true);
+    expect(rs.map((x) => x.ppDate)).toEqual([...rs.map((x) => x.ppDate)].sort().reverse());
+  });
+
+  it('the same doctor gets [] for a patient they are NOT assigned to', async () => {
+    await seedRow(id.patientB, '2026-11-03', 'pending');
+    const r = await call('GET', `/followup/patients/${id.patientB}/rows`, as.doctor1());
+    expect(r.status).toBe(200);
+    expect(r.json.data.rows).toEqual([]);
+  });
+
+  it('an unassigned doctor gets []', async () => {
+    const r = await call('GET', `/followup/patients/${id.patientA}/rows`, as.doctor2());
+    expect(r.status).toBe(200);
+    expect(r.json.data.rows).toEqual([]);
+  });
+
+  it('an admin sees every row of any patient', async () => {
+    const a = await call('GET', `/followup/patients/${id.patientA}/rows`, as.admin());
+    const b = await call('GET', `/followup/patients/${id.patientB}/rows`, as.admin());
+    expect(a.json.data.rows.length).toBeGreaterThan(0);
+    expect(b.json.data.rows.length).toBeGreaterThan(0);
+  });
+
+  it('a patient is forbidden (403) and a malformed patient id yields []', async () => {
+    expect(
+      (await call('GET', `/followup/patients/${id.patientA}/rows`, as.patientA())).status
+    ).toBe(403);
+    const r = await call('GET', '/followup/patients/not-a-uuid/rows', as.admin());
+    expect(r.status).toBe(200);
+    expect(r.json.data.rows).toEqual([]);
+  });
+});
+
+describe('attachments', () => {
+  async function presignAndUpload(rowId: string, principal: Principal): Promise<string> {
+    const p = await call('POST', `/followup/rows/${rowId}/attachments/presign`, principal, {
+      filename: 'labs.pdf',
+      mimeType: 'application/pdf',
+      fileSizeBytes: 100,
+    });
+    expect(p.status).toBe(201);
+    const objectKey = p.json.data.objectKey as string;
+    s3.markUploaded(objectKey);
+    return objectKey;
+  }
+
+  it('confirm persists a pending attachment that is listed newest first', async () => {
+    const rowId = await seedRow(id.patientA, '2026-12-01', 'draft');
+    const k1 = await presignAndUpload(rowId, as.patientA());
+    const c1 = await call('POST', `/followup/rows/${rowId}/attachments/confirm`, as.patientA(), {
+      objectKey: k1,
+      filename: 'labs.pdf',
+    });
+    expect(c1.status).toBe(201);
+    expect(c1.json.data.scanStatus).toBe('pending');
+    const [db] = await rows<{ scan_status: string; mime_type: string; uploaded_by: string }>(
+      admin,
+      'SELECT scan_status, mime_type, uploaded_by FROM attachments WHERE object_key = $1',
+      [k1]
+    );
+    expect(db).toMatchObject({
+      scan_status: 'pending',
+      mime_type: 'application/pdf',
+      uploaded_by: id.patientUserA,
+    });
+    const k2 = await presignAndUpload(rowId, as.patientA());
+    await call('POST', `/followup/rows/${rowId}/attachments/confirm`, as.patientA(), {
+      objectKey: k2,
+      filename: 'labs2.pdf',
+    });
+    const list = await call('GET', `/followup/rows/${rowId}/attachments`, as.patientA());
+    expect(list.status).toBe(200);
+    expect(list.json.data.attachments).toHaveLength(2);
+    expect(list.json.data.attachments.map((a: { objectKey: string }) => a.objectKey)).toEqual([
+      k2,
+      k1,
+    ]);
+  });
+
+  it('a duplicate object key is a 409 (not a raw 500)', async () => {
+    const rowId = await seedRow(id.patientA, '2026-12-02', 'draft');
+    const key = await presignAndUpload(rowId, as.patientA());
+    const ok = await call('POST', `/followup/rows/${rowId}/attachments/confirm`, as.patientA(), {
+      objectKey: key,
+      filename: 'labs.pdf',
+    });
+    expect(ok.status).toBe(201);
+    // Re-arm the (consumed) intent to force the second INSERT onto the UNIQUE key.
+    intents.store.set(key, {
+      rowId,
+      patientId: id.patientA,
+      uploadedBy: id.patientUserA,
+      mimeType: 'application/pdf',
+      originalFilename: 'labs.pdf',
+    });
+    const dup = await call('POST', `/followup/rows/${rowId}/attachments/confirm`, as.patientA(), {
+      objectKey: key,
+      filename: 'labs.pdf',
+    });
+    expect(dup.status).toBe(409);
+    const [c] = await rows<{ n: string }>(
+      admin,
+      'SELECT count(*)::text AS n FROM attachments WHERE object_key = $1',
+      [key]
+    );
+    expect(c.n).toBe('1');
+  });
+
+  it('another patient cannot attach to or list a row they cannot see', async () => {
+    const rowId = await seedRow(id.patientA, '2026-12-03', 'draft');
+    const noAccess = await call(
+      'POST',
+      `/followup/rows/${rowId}/attachments/presign`,
+      as.patientB(),
+      {
+        filename: 'labs.pdf',
+        mimeType: 'application/pdf',
+        fileSizeBytes: 100,
+      }
+    );
+    expect(noAccess.status).toBe(404);
+    const list = await call('GET', `/followup/rows/${rowId}/attachments`, as.patientB());
+    expect(list.status).toBe(404);
+  });
+
+  it('an assigned doctor can list attachments; an unassigned doctor gets 404', async () => {
+    const rowId = await seedRow(id.patientA, '2026-12-04', 'pending');
+    const ok = await call('GET', `/followup/rows/${rowId}/attachments`, as.doctor1());
+    expect(ok.status).toBe(200);
+    const no = await call('GET', `/followup/rows/${rowId}/attachments`, as.doctor2());
+    expect(no.status).toBe(404);
+  });
+});

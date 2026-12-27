@@ -91,3 +91,29 @@ describe('DbHospitalPort.resolveForEngagement', () => {
     expect(VIRTUAL_HOSPITAL_ID).toBe('00000000-0000-0000-0000-000000000000');
   });
 });
+
+describe('DbHospitalPort RLS context forwarding', () => {
+  it('forwards the session context to every lookup call', async () => {
+    const { port, lookup } = setup();
+    lookup.hospitals.set('h1', { id: 'h1', name: 'AIIMS Delhi', isActive: true });
+    lookup.primaryDoctor.set('p1', 'd1');
+    lookup.activeAffiliations.add('d1:h1');
+    const seen: unknown[] = [];
+    const ctx = { userId: 'u1', role: 'patient' as const, patientId: 'p1' };
+    const wrap = <K extends 'getHospital' | 'getPrimaryDoctorId' | 'hasActiveAffiliation'>(
+      k: K
+    ) => {
+      const orig = lookup[k].bind(lookup) as (...a: unknown[]) => Promise<unknown>;
+      (lookup as unknown as Record<string, unknown>)[k] = async (...a: unknown[]) => {
+        seen.push(a[a.length - 1]);
+        return orig(...a);
+      };
+    };
+    wrap('getHospital');
+    wrap('getPrimaryDoctorId');
+    wrap('hasActiveAffiliation');
+    const ref = await port.resolveForEngagement('p1', 'h1', ctx);
+    expect(ref?.id).toBe('h1');
+    expect(seen).toEqual([ctx, ctx, ctx]);
+  });
+});

@@ -17,3 +17,5 @@ export {
   withRlsTransaction,
   assertNotPrivileged,
 } from './pg';
+export type { DbConstraintKind } from './pg-errors';
+export { DbConstraintError, classifyPgError } from './pg-errors';

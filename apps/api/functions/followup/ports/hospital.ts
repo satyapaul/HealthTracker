@@ -12,6 +12,8 @@
  * adapter implements the latter and is faked in unit tests.
  */
 
+import type { SessionContext } from './db';
+
 /** The system-seeded Virtual Hospital's well-known UUID (LLD §1.18). */
 export const VIRTUAL_HOSPITAL_ID = '00000000-0000-0000-0000-000000000000';
 
@@ -27,7 +29,11 @@ export interface HospitalPort {
    * patient's primary doctor). Returns null if the hospital is not allowed —
    * the caller then rejects the submission with VALIDATION_ERROR.
    */
-  resolveForEngagement(patientId: string, hospitalId: string): Promise<HospitalRef | null>;
+  resolveForEngagement(
+    patientId: string,
+    hospitalId: string,
+    ctx?: SessionContext
+  ): Promise<HospitalRef | null>;
 }
 
 /**
@@ -36,14 +42,21 @@ export interface HospitalPort {
  */
 export interface HospitalLookup {
   /** The hospital row (id + name + active flag), or null if it doesn't exist. */
-  getHospital(hospitalId: string): Promise<{ id: string; name: string; isActive: boolean } | null>;
+  getHospital(
+    hospitalId: string,
+    ctx?: SessionContext
+  ): Promise<{ id: string; name: string; isActive: boolean } | null>;
   /** The patient's primary doctor id, or null if unset. */
-  getPrimaryDoctorId(patientId: string): Promise<string | null>;
+  getPrimaryDoctorId(patientId: string, ctx?: SessionContext): Promise<string | null>;
   /**
    * True if `doctorId` has an ACTIVE affiliation with `hospitalId`
    * (hospital_doctor_affiliations.status = 'active').
    */
-  hasActiveAffiliation(doctorId: string, hospitalId: string): Promise<boolean>;
+  hasActiveAffiliation(
+    doctorId: string,
+    hospitalId: string,
+    ctx?: SessionContext
+  ): Promise<boolean>;
 }
 
 /**
@@ -54,8 +67,12 @@ export interface HospitalLookup {
 export class DbHospitalPort implements HospitalPort {
   constructor(private readonly lookup: HospitalLookup) {}
 
-  async resolveForEngagement(patientId: string, hospitalId: string): Promise<HospitalRef | null> {
-    const hospital = await this.lookup.getHospital(hospitalId);
+  async resolveForEngagement(
+    patientId: string,
+    hospitalId: string,
+    ctx?: SessionContext
+  ): Promise<HospitalRef | null> {
+    const hospital = await this.lookup.getHospital(hospitalId, ctx);
     if (!hospital) return null;
 
     // Virtual Hospital: always a valid engagement target.
@@ -67,9 +84,9 @@ export class DbHospitalPort implements HospitalPort {
     if (!hospital.isActive) return null;
 
     // ...and an active affiliation of the patient's primary doctor.
-    const primaryDoctorId = await this.lookup.getPrimaryDoctorId(patientId);
+    const primaryDoctorId = await this.lookup.getPrimaryDoctorId(patientId, ctx);
     if (!primaryDoctorId) return null;
-    if (!(await this.lookup.hasActiveAffiliation(primaryDoctorId, hospitalId))) return null;
+    if (!(await this.lookup.hasActiveAffiliation(primaryDoctorId, hospitalId, ctx))) return null;
 
     return { id: hospital.id, name: hospital.name };
   }

@@ -12,6 +12,7 @@
  * Authorization: patient/caregiver only (they own the row). RLS (V7) is the
  * second gate — a row the caller cannot see yields NOT_FOUND.
  */
+import { DbConstraintError } from '@postopcare/common';
 import { AppError } from '../envelope';
 import type { FollowupDeps } from '../deps';
 import type { Principal } from '../http';
@@ -142,22 +143,35 @@ export async function confirmAttachment(
     throw new AppError('NOT_FOUND', 'Uploaded object not found');
   }
 
-  const attachment = await deps.db.transaction(async (repo) => {
-    await repo.setSessionContext(ctx);
-    const row = await repo.findRowById(rowId);
-    if (!row) {
-      throw new AppError('NOT_FOUND', 'Follow-up row not found');
-    }
-    return repo.insertAttachment({
-      id: deps.ids.uuid(),
-      followUpRowId: rowId,
-      objectKey: cmd.objectKey,
-      originalFilename: cmd.filename,
-      mimeType: intent.mimeType,
-      fileSizeBytes: null, // true size is confirmed by the scanner from S3 metadata
-      uploadedBy: principal.userId,
+  const attachment = await deps.db
+    .transaction(async (repo) => {
+      await repo.setSessionContext(ctx);
+      const row = await repo.findRowById(rowId);
+      if (!row) {
+        throw new AppError('NOT_FOUND', 'Follow-up row not found');
+      }
+      return repo.insertAttachment({
+        id: deps.ids.uuid(),
+        followUpRowId: rowId,
+        objectKey: cmd.objectKey,
+        originalFilename: cmd.filename,
+        mimeType: intent.mimeType,
+        fileSizeBytes: null, // true size is confirmed by the scanner from S3 metadata
+        uploadedBy: principal.userId,
+      });
+    })
+    .catch((err: unknown) => {
+      // PHI-free DB constraint error (raised after rollback) -> 4xx.
+      if (err instanceof DbConstraintError) {
+        if (err.kind === 'unique') {
+          throw new AppError('CONFLICT', 'This upload has already been registered', {
+            field: 'objectKey',
+          });
+        }
+        throw new AppError('VALIDATION_ERROR', 'A submitted value is not valid');
+      }
+      throw err;
     });
-  });
 
   // Intent consumed.
   await deps.uploadIntents.del(cmd.objectKey);

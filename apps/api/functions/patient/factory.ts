@@ -8,6 +8,8 @@
 import { randomUUID } from 'node:crypto';
 import type { PatientDeps } from './deps';
 import type { DbPort, PatientRepository } from './ports/db';
+import { createPool } from '@postopcare/common';
+import { makePgPatientDbPort } from './adapters/pg';
 import { consoleLogger } from './logger';
 
 /** Not-wired DB port: throws if invoked. Replaced by the real adapter later. */
@@ -33,9 +35,14 @@ function notWiredDb(): DbPort {
   };
 }
 
-export function buildDeps(_env: NodeJS.ProcessEnv = process.env): PatientDeps {
+export function buildDeps(env: NodeJS.ProcessEnv = process.env): PatientDeps {
   return {
-    db: notWiredDb(),
+    // Real adapter when DATABASE_URL is provided (local dev / integration). In a
+    // deployed Lambda it is not set yet (credentials must come from Secrets
+    // Manager), so the fail-fast not-wired stub is kept.
+    db: env.DATABASE_URL
+      ? makePgPatientDbPort(createPool({ connectionString: env.DATABASE_URL }))
+      : notWiredDb(),
     clock: { now: () => new Date() },
     ids: { uuid: () => randomUUID() },
     logger: consoleLogger,

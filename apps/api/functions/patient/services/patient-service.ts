@@ -12,6 +12,7 @@
  * No PHI is logged or placed in error messages. All reads/writes run inside a
  * transaction with the RLS session context set first.
  */
+import { DbConstraintError } from '@postopcare/common';
 import { AppError } from '../envelope';
 import type { PatientDeps } from '../deps';
 import type { Principal } from '../http';
@@ -31,6 +32,22 @@ const DEFAULT_REMINDER_PREFS: ReminderPreferences = {
   whatsappEnabled: true,
   timezone: 'Asia/Kolkata',
 };
+
+/**
+ * Map a PHI-free DB constraint error (thrown by the adapter, after the
+ * transaction rolled back) to a 4xx. Anything else is re-thrown unchanged (5xx).
+ */
+function mapConstraintError(err: unknown): never {
+  if (err instanceof DbConstraintError) {
+    if (err.kind === 'unique') {
+      throw new AppError('CONFLICT', 'A chart with this record number already exists', {
+        field: 'maxId',
+      });
+    }
+    throw new AppError('VALIDATION_ERROR', 'A referenced value is not valid');
+  }
+  throw err;
+}
 
 /** Build the RLS session context for the current principal. */
 function sessionContextFor(principal: Principal): SessionContext {
@@ -147,16 +164,18 @@ export async function createPatient(
 
   const ctx = sessionContextFor(principal);
 
-  const record = await deps.db.transaction(async (repo) => {
-    await repo.setSessionContext(ctx);
-    // Pre-check for a friendly 409 (the UNIQUE constraint is the real guard).
-    if (await repo.existsByMaxId(maxId)) {
-      throw new AppError('CONFLICT', 'A chart with this record number already exists', {
-        field: 'maxId',
-      });
-    }
-    return repo.createPatient(input);
-  });
+  const record = await deps.db
+    .transaction(async (repo) => {
+      await repo.setSessionContext(ctx);
+      // Pre-check for a friendly 409 (the UNIQUE constraint is the real guard).
+      if (await repo.existsByMaxId(maxId)) {
+        throw new AppError('CONFLICT', 'A chart with this record number already exists', {
+          field: 'maxId',
+        });
+      }
+      return repo.createPatient(input);
+    })
+    .catch(mapConstraintError);
 
   deps.logger.info('patient.chart.created', {
     patientId: record.id,
@@ -322,10 +341,12 @@ export async function updatePatient(
   }
 
   const ctx = sessionContextFor(principal);
-  const record = await deps.db.transaction(async (repo) => {
-    await repo.setSessionContext(ctx);
-    return repo.updatePatient(id, update);
-  });
+  const record = await deps.db
+    .transaction(async (repo) => {
+      await repo.setSessionContext(ctx);
+      return repo.updatePatient(id, update);
+    })
+    .catch(mapConstraintError);
 
   if (!record) {
     // Either the chart does not exist or RLS hid it from this principal.

@@ -15,6 +15,8 @@ import { DbHospitalPort } from './ports/hospital';
 import type { S3Port, UploadIntentCache } from './ports/storage';
 import type { ReminderCanceller } from './ports/reminders';
 import type { SystemCardPoster } from './ports/system-card';
+import { createPool } from '@postopcare/common';
+import { makePgFollowupDbPort, makePgHospitalLookup } from './adapters/pg';
 import { consoleLogger } from './logger';
 
 function notWiredDb(): DbPort {
@@ -120,10 +122,14 @@ const DEFAULT_CONFIG: FollowupConfig = {
   uploadIntentTtlSeconds: 1800,
 };
 
-export function buildDeps(_env: NodeJS.ProcessEnv = process.env): FollowupDeps {
+export function buildDeps(env: NodeJS.ProcessEnv = process.env): FollowupDeps {
+  // Real Postgres adapters when DATABASE_URL is provided (local dev /
+  // integration). In a deployed Lambda it is not set yet (credentials must come
+  // from Secrets Manager), so the fail-fast not-wired stubs are kept.
+  const pool = env.DATABASE_URL ? createPool({ connectionString: env.DATABASE_URL }) : null;
   return {
-    db: notWiredDb(),
-    hospital: new DbHospitalPort(notWiredHospitalLookup()),
+    db: pool ? makePgFollowupDbPort(pool) : notWiredDb(),
+    hospital: new DbHospitalPort(pool ? makePgHospitalLookup(pool) : notWiredHospitalLookup()),
     s3: notWiredS3(),
     reminders: noopReminderCanceller(),
     systemCards: noopSystemCardPoster(),

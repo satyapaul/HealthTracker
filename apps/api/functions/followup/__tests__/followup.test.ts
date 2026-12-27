@@ -8,6 +8,8 @@
 import { describe, it, expect } from 'vitest';
 import { route } from '../router';
 import type { FollowupRequest, Principal } from '../http';
+import { DbConstraintError } from '@postopcare/common';
+import type { SessionContext } from '../ports/db';
 import { makeBundle } from './fakes';
 
 function req(
@@ -459,5 +461,83 @@ describe('routing', () => {
       req({ method: 'GET', path: '/nope', principal: patient('p1') })
     );
     expect(res.statusCode).toBe(404);
+  });
+});
+
+describe('DB constraint errors map to 4xx; hospital lookup receives the RLS context', () => {
+  const create = (b: ReturnType<typeof makeBundle>, body = fullRowBody()) =>
+    route(b.deps, req({ method: 'POST', path: '/followup/rows', principal: patient('p1'), body }));
+  it('create: a unique violation on the race path becomes 409 CONFLICT', async () => {
+    const b = makeBundle();
+    b.db.createRow = async () => {
+      throw new DbConstraintError('unique', 'uq_follow_up_rows_patient_pp_date');
+    };
+    const res = await create(b);
+    expect(res.statusCode).toBe(409);
+    expect(parse(res.body).error?.code).toBe('CONFLICT');
+  });
+  it('create: invalid input / FK violations become 400 VALIDATION_ERROR', async () => {
+    for (const kind of ['invalid_input', 'foreign_key', 'check'] as const) {
+      const b = makeBundle();
+      b.db.createRow = async () => {
+        throw new DbConstraintError(kind, null);
+      };
+      const res = await create(b);
+      expect(res.statusCode).toBe(400);
+      expect(parse(res.body).error?.code).toBe('VALIDATION_ERROR');
+    }
+  });
+  it('update: unique -> 409, invalid input -> 400', async () => {
+    const b = makeBundle();
+    b.db.updateRow = async () => {
+      throw new DbConstraintError('unique', null);
+    };
+    const upd = (bb: ReturnType<typeof makeBundle>) =>
+      route(
+        bb.deps,
+        req({
+          method: 'PATCH',
+          path: '/followup/rows/x',
+          principal: patient('p1'),
+          body: JSON.stringify({ notes: 'n' }),
+        })
+      );
+    expect((await upd(b)).statusCode).toBe(409);
+    b.db.updateRow = async () => {
+      throw new DbConstraintError('invalid_input', null);
+    };
+    expect((await upd(b)).statusCode).toBe(400);
+  });
+  it('a non-constraint DB error still surfaces as 500', async () => {
+    const b = makeBundle();
+    b.db.createRow = async () => {
+      throw new Error('connection reset');
+    };
+    expect((await create(b)).statusCode).toBe(500);
+  });
+  it('create and update pass the principal RLS context to the hospital port', async () => {
+    const b = makeBundle();
+    const seen: (SessionContext | undefined)[] = [];
+    const orig = b.hospital.resolveForEngagement.bind(b.hospital);
+    b.hospital.resolveForEngagement = async (pid, hid, ctx) => {
+      seen.push(ctx);
+      return orig(pid, hid, ctx);
+    };
+    const res = await create(b);
+    expect(res.statusCode).toBe(201);
+    const id = (parse(res.body).data as Record<string, string>).id;
+    await route(
+      b.deps,
+      req({
+        method: 'PATCH',
+        path: `/followup/rows/${id}`,
+        principal: patient('p1'),
+        body: JSON.stringify({ engagementHospitalId: 'hosp-1' }),
+      })
+    );
+    expect(seen).toHaveLength(2);
+    for (const ctx of seen) {
+      expect(ctx).toEqual({ userId: 'user-p1', role: 'patient', patientId: 'p1' });
+    }
   });
 });
