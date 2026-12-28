@@ -16,6 +16,7 @@
  */
 import {
   assertNotPrivileged,
+  normalizeAuthContextAllowingUnlinkedPatient,
   setRlsContext,
   withTransaction,
   type Pool,
@@ -62,14 +63,17 @@ class PgAuthRepository implements AuthRepository {
   constructor(private readonly client: PoolClient) {}
 
   async setSessionContext(ctx: SessionContext): Promise<void> {
-    // Deliberately NOT normalizeAuthorizerContext: a brand-new SMS user is a
-    // 'patient' with no linked chart yet (patientId null), which the strict
-    // normalizer would reject. applyRlsContext sends '' for a null patientId.
-    await setRlsContext(this.client, {
-      userId: ctx.userId,
-      role: ctx.role,
-      patientId: ctx.patientId ?? null,
-    });
+    // A brand-new SMS/OAuth user is a 'patient' with no linked chart yet, which
+    // the strict normalizeAuthorizerContext rejects. This named opt-in is the
+    // ONLY place that allows it (guarded by a test); it stays fail-closed.
+    await setRlsContext(
+      this.client,
+      normalizeAuthContextAllowingUnlinkedPatient({
+        userId: ctx.userId,
+        role: ctx.role,
+        patientId: ctx.patientId ?? null,
+      })
+    );
   }
 
   async findIdentity(

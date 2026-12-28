@@ -5,6 +5,7 @@ export type { UserRole, RlsContext, QueryRunner, RlsContextErrorCode } from './r
 export {
   RlsContextError,
   normalizeAuthorizerContext,
+  normalizeAuthContextAllowingUnlinkedPatient,
   applyRlsContext,
   withRlsContext,
 } from './rls';

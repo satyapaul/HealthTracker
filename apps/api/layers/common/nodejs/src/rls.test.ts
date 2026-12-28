@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   RlsContextError,
   normalizeAuthorizerContext,
+  normalizeAuthContextAllowingUnlinkedPatient,
   applyRlsContext,
   withRlsContext,
   type QueryRunner,
@@ -195,5 +196,59 @@ describe('withRlsContext', () => {
       'ROLLBACK',
     ]);
     expect(sqls).not.toContain('COMMIT');
+  });
+});
+
+describe('normalizeAuthContextAllowingUnlinkedPatient (auth-only opt-in)', () => {
+  it('allows a patient with no patientId (null, undefined or empty) and yields a null scope', () => {
+    for (const patientId of [null, undefined, '']) {
+      expect(
+        normalizeAuthContextAllowingUnlinkedPatient({ userId: 'u1', role: 'patient', patientId })
+      ).toEqual({ userId: 'u1', role: 'patient', patientId: null });
+    }
+  });
+
+  it('keeps the default normalizer strict for the same input', () => {
+    expect(() =>
+      normalizeAuthorizerContext({ userId: 'u1', role: 'patient', patientId: null })
+    ).toThrow(RlsContextError);
+  });
+
+  it('honors a supplied patientId unchanged', () => {
+    expect(
+      normalizeAuthContextAllowingUnlinkedPatient({
+        userId: 'u1',
+        role: 'patient',
+        patientId: 'p1',
+      })
+    ).toEqual({ userId: 'u1', role: 'patient', patientId: 'p1' });
+  });
+
+  it('does NOT relax caregiver: still requires a patientId', () => {
+    expect(() =>
+      normalizeAuthContextAllowingUnlinkedPatient({
+        userId: 'u1',
+        role: 'caregiver',
+        patientId: null,
+      })
+    ).toThrow(RlsContextError);
+  });
+
+  it('still requires a userId and a valid role', () => {
+    expect(() => normalizeAuthContextAllowingUnlinkedPatient({ role: 'patient' })).toThrow(
+      RlsContextError
+    );
+    expect(() =>
+      normalizeAuthContextAllowingUnlinkedPatient({ userId: '', role: 'patient' })
+    ).toThrow(RlsContextError);
+    expect(() =>
+      normalizeAuthContextAllowingUnlinkedPatient({ userId: 'u1', role: 'root' })
+    ).toThrow(RlsContextError);
+  });
+
+  it('still forces doctor/admin to a null patient scope', () => {
+    expect(
+      normalizeAuthContextAllowingUnlinkedPatient({ userId: 'u1', role: 'doctor', patientId: 'p9' })
+    ).toEqual({ userId: 'u1', role: 'doctor', patientId: null });
   });
 });

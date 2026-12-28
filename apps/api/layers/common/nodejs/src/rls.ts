@@ -113,6 +113,38 @@ export function normalizeAuthorizerContext(raw: {
 }
 
 /**
+ * EXPLICIT OPT-IN for the one legitimate "patient without a patientId" case:
+ * the auth flow, where a brand-new SMS/OAuth user is a `patient` with no linked
+ * chart yet. {@link normalizeAuthorizerContext} stays strict and is the default
+ * for every other caller.
+ *
+ * SECURITY: this is used ONLY by the auth adapter
+ * (`functions/auth/adapters/pg.ts`); a guard test fails if any other adapter
+ * references it. It is fail-closed by construction: the context it returns has
+ * `patientId: null`, which is sent to Postgres as `''`, and every patient
+ * policy compares against `app_current_patient_id()` (NULL), so an unlinked
+ * patient matches no patient-scoped row and cannot insert into them.
+ *
+ * Differences from the strict normalizer:
+ *  - ONLY role `patient` may omit the patientId (a `caregiver` still may not).
+ *  - A supplied patientId is still honored unchanged.
+ * Every other rule (userId required, valid role, doctor/admin forced to null)
+ * is delegated to the strict normalizer, so it cannot drift.
+ */
+export function normalizeAuthContextAllowingUnlinkedPatient(raw: {
+  userId?: string;
+  role?: string;
+  patientId?: string | null;
+}): RlsContext {
+  if (raw.role === 'patient' && !(typeof raw.patientId === 'string' && raw.patientId.length > 0)) {
+    if (typeof raw.userId !== 'string' || raw.userId.length === 0) {
+      throw new RlsContextError('userId is required');
+    }
+    return { userId: raw.userId, role: 'patient', patientId: null };
+  }
+  return normalizeAuthorizerContext(raw);
+}
+/**
  * Apply the RLS context to the current DB session by issuing exactly three
  * parameterized `set_config` calls. Values are bound as parameters — never
  * interpolated into the SQL string.

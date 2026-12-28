@@ -46,9 +46,28 @@ shared environment.
    and not blocked forever; 4th send is 429. `incr`/`expire` stay on the port,
    unused by this flow.
 
+5. **Strict RLS normalizer vs. new users.** RESOLVED (design choice made on the
+   user's behalf; needs sign-off). `normalizeAuthorizerContext` is unchanged and
+   stays strict (patient/caregiver require a `patientId`). New named opt-in
+   `normalizeAuthContextAllowingUnlinkedPatient` in `@postopcare/common` allows
+   ONLY role `patient` with no `patientId` (a brand-new SMS/OAuth user with no
+   chart) and returns `patientId: null`; caregiver is still strict, and all other
+   rules delegate to the strict normalizer. The auth adapter's `setSessionContext`
+   uses it in place of its former ad-hoc direct `setRlsContext` bypass (side
+   effect: auth now also forces doctor/admin to a null patient scope and rejects an
+   unlinked caregiver instead of passing it through). A guard test
+   (`functions/auth/__tests__/rls-optin-guard.test.ts`) fails if any production
+   source other than `functions/auth/adapters/pg.ts` references the opt-in.
+   `integration/unlinked-patient.integration.test.ts` (17 tests) proves on real
+   Postgres that this context sees zero rows in patients, follow_up_rows,
+   attachments, chat_threads/messages/attachments, assignments, dose_changes,
+   doctor_responses, milestones, reminder_schedules and notifications, cannot
+   insert into the core ones, and cannot update/delete existing rows. Not
+   covered: the opt-in context can still read `users`/auth tables (open item 3).
+
 ## Open items needing a decision (not changed)
 
-(Item 4 moved to "Resolved open items" above; numbering of the rest kept.)
+(Items 4 and 5 moved to "Resolved open items" above; numbering of the rest kept.)
 
 1. **`chat_mark_read()` has no authorization check.** It is `SECURITY DEFINER`
    (bypasses RLS) and accepts any message id and any reader id, so any caller
@@ -64,9 +83,6 @@ chat_messages`, which is how the (not yet written) virus-scan adapter would set
    intentional (login reads them before any user context exists), but it widens
    the blast radius of any SQL-injection or handler bug. Decide: accept, or move
    auth lookups behind `SECURITY DEFINER` functions.
-4. **Strict RLS normalizer vs. new users.** `normalizeAuthorizerContext` rejects
-   a patient with no `patientId`, but a brand-new SMS user is exactly that. The
-   auth adapter bypasses the normalizer deliberately; other domains must not.
 
 ## Patient + follow-up repositories on real PostgreSQL (second pass)
 
@@ -240,6 +256,10 @@ the file was restored byte-identical.
 - **Item 4 (OTP rate limit):** new Lua script run against Redis in the auth
   adapter (`incrWithExpire`); changes abuse-control behavior (self-healing TTL).
   Auth is a human-sign-off area.
+- **Item 5 (strict normalizer vs. new users):** security-sensitive (auth + RLS
+  context). The design choice (keep the default strict, add an auth-only named
+  opt-in for the unlinked `patient`, caregiver stays strict) was made on the
+  user's behalf. Please confirm it and the guard test's allow-list.
 
 ## Not done / out of scope
 
