@@ -303,6 +303,12 @@ class TtlRedis implements RedisPort {
     this.store.set(key, { value: String(n), expiresAtMs: existing?.expiresAtMs ?? null });
     return n;
   }
+  async incrWithExpire(key: string, ttlSeconds: number): Promise<number> {
+    const n = await this.incr(key);
+    const e = this.store.get(key);
+    if (e && e.expiresAtMs === null) e.expiresAtMs = Date.now() + ttlSeconds * 1000;
+    return n;
+  }
   async expire(key: string, ttlSeconds: number): Promise<void> {
     const e = this.store.get(key);
     if (e) e.expiresAtMs = Date.now() + ttlSeconds * 1000;

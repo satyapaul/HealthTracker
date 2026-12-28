@@ -20,6 +20,18 @@ import type { RedisPort } from '../ports/redis';
  * Redis comes from `maxRetriesPerRequest` + `connectTimeout` instead, so a bad
  * endpoint errors in seconds rather than hanging to the function timeout.
  */
+/**
+ * INCR then, if the key has no TTL (TTL < 0: new key, or an orphan left with no
+ * expiry), EXPIRE it. Redis runs a script atomically, so a crash can never leave
+ * a counter without a TTL, and an already-orphaned key heals on the next call.
+ */
+const INCR_WITH_EXPIRE_LUA = `
+local c = redis.call('INCR', KEYS[1])
+if redis.call('TTL', KEYS[1]) < 0 then
+  redis.call('EXPIRE', KEYS[1], tonumber(ARGV[1]))
+end
+return c
+`;
 export function createRedisClient(url: string): Redis {
   return new Redis(url, {
     maxRetriesPerRequest: 2,
@@ -38,6 +50,9 @@ export function makeIoRedisPort(client: Redis): RedisPort {
     },
     del: (key) => client.del(key),
     incr: (key) => client.incr(key),
+    async incrWithExpire(key, ttlSeconds) {
+      return Number(await client.eval(INCR_WITH_EXPIRE_LUA, 1, key, String(ttlSeconds)));
+    },
     async expire(key, ttlSeconds) {
       await client.expire(key, ttlSeconds);
     },

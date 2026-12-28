@@ -211,6 +211,35 @@ describe('abuse controls run on real Redis', () => {
     expect(ttl).toBeGreaterThan(0);
     expect(ttl).toBeLessThanOrEqual(3600);
   });
+
+  it('the rate-limit key always has a TTL after a send, and a TTL-less orphan is healed (not blocked forever)', async () => {
+    const p = `+9191${String(randomInt(0, 100_000_000)).padStart(8, '0')}`;
+    const key = `otp_rate:${p}`;
+    try {
+      // (a) fresh key: TTL is set by the send itself.
+      expect((await call('POST', '/auth/otp/send', { phone_number: p })).status).toBe(200);
+      const ttl = await redis.ttl(key);
+      expect(ttl).toBeGreaterThan(0);
+      expect(ttl).toBeLessThanOrEqual(3600);
+      // (b) simulate the crash between INCR and EXPIRE: counter with NO TTL.
+      await redis.del(key);
+      await redis.set(key, '1');
+      expect(await redis.ttl(key)).toBe(-1);
+      expect((await call('POST', '/auth/otp/send', { phone_number: p })).status).toBe(200);
+      const healed = await redis.ttl(key);
+      expect(healed).toBeGreaterThan(0);
+      expect(healed).toBeLessThanOrEqual(3600);
+      // (c) the limit still bites: counter is 2 -> 3rd send ok, 4th is 429.
+      expect((await call('POST', '/auth/otp/send', { phone_number: p })).status).toBe(200);
+      const blocked = await call('POST', '/auth/otp/send', { phone_number: p });
+      expect(blocked.status).toBe(429);
+      expect(blocked.json.error.code).toBe('RATE_LIMITED');
+      expect(await redis.ttl(key)).toBeGreaterThan(0);
+    } finally {
+      await redis.del(key);
+      await adminPool.query('DELETE FROM otp_challenges WHERE phone_number = $1', [p]);
+    }
+  });
 });
 
 describe('brute-force lockout is durable on a real database', () => {

@@ -33,10 +33,8 @@ export function buildSmsMessage(appName: string, code: string, ttlSeconds: numbe
 /** Enforce the OTP-send rate limit (max N per window). Throws RATE_LIMITED. */
 export async function enforceSendRateLimit(deps: AuthDeps, phone: string): Promise<void> {
   const key = otpRateKey(phone);
-  const count = await deps.redis.incr(key);
-  if (count === 1) {
-    await deps.redis.expire(key, deps.config.otpSendWindowSeconds);
-  }
+  // Single atomic step: a crash cannot leave a counter without a TTL.
+  const count = await deps.redis.incrWithExpire(key, deps.config.otpSendWindowSeconds);
   if (count > deps.config.otpSendMaxPerHour) {
     throw new AppError('RATE_LIMITED', 'Too many OTP requests. Try again later.');
   }

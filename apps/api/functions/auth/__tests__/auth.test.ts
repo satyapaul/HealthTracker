@@ -334,6 +334,27 @@ describe('POST /auth/otp/send', () => {
     expect(fourth.statusCode).toBe(429);
     expect(parse(fourth.body).error?.code).toBe('RATE_LIMITED');
   });
+
+  it('sets the rate-limit TTL atomically with the increment (never a counter without TTL)', async () => {
+    const b = makeBundle();
+    const calls: string[] = [];
+    const orig = b.redis.incrWithExpire.bind(b.redis);
+    b.redis.incrWithExpire = async (k, t) => {
+      calls.push(`${k}:${t}`);
+      return orig(k, t);
+    };
+    await route(
+      b.deps,
+      req({
+        method: 'POST',
+        path: '/auth/otp/send',
+        body: jsonBody({ phone_number: '+912222222222' }),
+      })
+    );
+    const w = b.deps.config.otpSendWindowSeconds;
+    expect(calls).toEqual([`otp_rate:+912222222222:${w}`]);
+    expect(b.redis.ttls.get('otp_rate:+912222222222')).toBe(w);
+  });
 });
 
 describe('POST /auth/otp/verify', () => {

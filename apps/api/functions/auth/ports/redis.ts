@@ -13,6 +13,11 @@ export interface RedisPort {
   del(key: string): Promise<number>;
   /** INCR key -> new integer value. */
   incr(key: string): Promise<number>;
+  /**
+   * Atomic INCR + expiry: increments key and, if it has no TTL (new key, or a
+   * counter orphaned without one), sets ttlSeconds, in ONE step. Returns the new value.
+   */
+  incrWithExpire(key: string, ttlSeconds: number): Promise<number>;
   /** EXPIRE key ttlSeconds. */
   expire(key: string, ttlSeconds: number): Promise<void>;
 }

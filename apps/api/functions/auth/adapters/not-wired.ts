@@ -43,6 +43,7 @@ export function makeRedisPort(_cfg: RedisAdapterConfig): RedisPort {
     set: () => unavailable('Redis'),
     del: () => unavailable('Redis'),
     incr: () => unavailable('Redis'),
+    incrWithExpire: () => unavailable('Redis'),
     expire: () => unavailable('Redis'),
   };
 }

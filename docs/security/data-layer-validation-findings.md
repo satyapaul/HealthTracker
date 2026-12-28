@@ -34,7 +34,21 @@ shared environment.
 | 2   | **A verified OTP could be replayed** to mint more sessions (`verified_at` was never checked), contrary to the spec's single-use rule.                                                                                                                     | High     | `otp-verify.ts` rejects a used challenge. Regressions: unit + integration.                                                   |
 | 3   | **`postopcare_app` could UPDATE/DELETE append-only tables.** V2's blanket grant was never revoked, though V6/V11 document otherwise. `dose_changes` and `doctor_responses` also carry an admin `FOR ALL` policy, so an admin could rewrite audit history. | High     | New migration **V13** revokes UPDATE/DELETE on `dose_changes`, `doctor_responses`, `chat_messages`. Removes privileges only. |
 
+## Resolved open items
+
+4. **OTP send rate limit was not atomic** (`INCR` then `EXPIRE`). RESOLVED: new
+   `RedisPort.incrWithExpire(key, ttlSeconds)` runs `INCR` and, if the key has
+   no TTL (new key, or an orphan left by a crash), `EXPIRE` in one Lua script on
+   Redis. It is self-healing: a counter already stuck at TTL -1 gets a TTL on the
+   next send. `enforceSendRateLimit` uses it. The unit fake and harness
+   `TtlRedis` implement it (the 4th send in the window is still 429). Integration
+   test on real Redis covers: TTL present after a send; a TTL-less key is healed
+   and not blocked forever; 4th send is 429. `incr`/`expire` stay on the port,
+   unused by this flow.
+
 ## Open items needing a decision (not changed)
+
+(Item 4 moved to "Resolved open items" above; numbering of the rest kept.)
 
 1. **`chat_mark_read()` has no authorization check.** It is `SECURITY DEFINER`
    (bypasses RLS) and accepts any message id and any reader id, so any caller
@@ -50,10 +64,7 @@ chat_messages`, which is how the (not yet written) virus-scan adapter would set
    intentional (login reads them before any user context exists), but it widens
    the blast radius of any SQL-injection or handler bug. Decide: accept, or move
    auth lookups behind `SECURITY DEFINER` functions.
-4. **OTP send rate limit is not atomic** (`INCR` then `EXPIRE`). A crash between
-   the two leaves a counter with no TTL and blocks that phone permanently.
-   Fix with a single Lua/`SET NX EX` step.
-5. **Strict RLS normalizer vs. new users.** `normalizeAuthorizerContext` rejects
+4. **Strict RLS normalizer vs. new users.** `normalizeAuthorizerContext` rejects
    a patient with no `patientId`, but a brand-new SMS user is exactly that. The
    auth adapter bypasses the normalizer deliberately; other domains must not.
 
@@ -223,6 +234,12 @@ the file was restored byte-identical.
   affiliation policies.
 - The characterization findings above (doctor update scope, non-primary doctor).
 - No V15 migration was added.
+
+## Sign-off needed (open-items fix)
+
+- **Item 4 (OTP rate limit):** new Lua script run against Redis in the auth
+  adapter (`incrWithExpire`); changes abuse-control behavior (self-healing TTL).
+  Auth is a human-sign-off area.
 
 ## Not done / out of scope
 

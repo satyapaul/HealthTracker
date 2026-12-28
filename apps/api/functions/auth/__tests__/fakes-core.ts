@@ -78,6 +78,13 @@ export class FakeRedis implements RedisPort {
     this.store.set(key, String(n));
     return n;
   }
+  /** Keys that have a TTL (value = ttl seconds); TTL expiry itself is not simulated. */
+  public ttls = new Map<string, number>();
+  async incrWithExpire(key: string, ttlSeconds: number): Promise<number> {
+    const n = await this.incr(key);
+    if (!this.ttls.has(key)) this.ttls.set(key, ttlSeconds);
+    return n;
+  }
   async expire(): Promise<void> {
     /* TTLs are irrelevant for in-memory tests */
   }
