@@ -4,6 +4,7 @@
  * PostgreSQL, so unit tests can assert cross-patient denial and draft
  * immutability without a database.
  */
+import { DbPermissionError } from '@postopcare/common';
 import type { FollowupDeps } from '../deps';
 import type { Clock } from '../ports/clock';
 import type { IdGenerator } from '../ports/ids';
@@ -61,6 +62,35 @@ export class FakeHospital implements HospitalPort {
   }
 }
 
+/**
+ * Models the V19 trigger follow_up_rows_patient_update_guard for patient/caregiver
+ * sessions: only a draft is writable; status may stay draft or go draft -> pending
+ * (then submitted_at must be set); doctor-owned and identity columns are immutable.
+ * Violations throw DbPermissionError (what the pg adapter raises for SQLSTATE 42501).
+ */
+export function assertPatientUpdateAllowed(
+  role: string | undefined,
+  before: FollowupRowRecord,
+  after: FollowupRowRecord
+): void {
+  if (role !== 'patient' && role !== 'caregiver') return;
+  const transition = before.status === 'draft' && after.status === 'pending';
+  const json = (v: unknown) => JSON.stringify(v ?? null);
+  if (
+    before.status !== 'draft' ||
+    (after.status !== before.status && !transition) ||
+    after.id !== before.id ||
+    after.patientId !== before.patientId ||
+    after.createdAt !== before.createdAt ||
+    json(after.doctorPrescribedDoses) !== json(before.doctorPrescribedDoses) ||
+    after.reviewedAt !== before.reviewedAt ||
+    after.reviewedBy !== before.reviewedBy ||
+    (after.submittedAt !== before.submittedAt && !transition) ||
+    (transition && after.submittedAt === null)
+  ) {
+    throw new DbPermissionError('follow_up_rows_patient_update_guard');
+  }
+}
 /**
  * In-memory follow-up repository enforcing V5 RLS semantics against the last-set
  * session context:
@@ -164,19 +194,39 @@ export class FakeDb implements DbPort, FollowupRepository, AttachmentRepository 
       ...Object.fromEntries(Object.entries(input).filter(([, v]) => v !== undefined)),
       updatedAt: this.clock.now().toISOString(),
     } as FollowupRowRecord;
+    assertPatientUpdateAllowed(this.ctx?.role, row, updated);
     this.rows.set(id, updated);
     return { ...updated };
+  }
+
+  /**
+   * Test helper: a raw UPDATE of arbitrary columns as the current session (what a
+   * crafted SQL statement would do, bypassing the service). Applies the same RLS
+   * visibility + V19 guard as the real database.
+   */
+  async rawUpdate(id: string, patch: Partial<FollowupRowRecord>): Promise<boolean> {
+    const row = this.rows.get(id);
+    if (!row || !this.canSee(row)) return false;
+    const role = this.ctx?.role;
+    if ((role === 'patient' || role === 'caregiver') && row.status !== 'draft') return false;
+    const updated = { ...row, ...patch } as FollowupRowRecord;
+    assertPatientUpdateAllowed(role, row, updated);
+    this.rows.set(id, updated);
+    return true;
   }
 
   async submitRow(id: string, submittedAt: string): Promise<FollowupRowRecord | null> {
     const row = this.rows.get(id);
     if (!row || !this.canSee(row)) return null;
+    const role = this.ctx?.role;
+    if ((role === 'patient' || role === 'caregiver') && row.status !== 'draft') return null;
     const updated: FollowupRowRecord = {
       ...row,
       status: 'pending',
       submittedAt,
       updatedAt: this.clock.now().toISOString(),
     };
+    assertPatientUpdateAllowed(role, row, updated);
     this.rows.set(id, updated);
     return { ...updated };
   }

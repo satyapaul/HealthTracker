@@ -8,7 +8,7 @@
 import { describe, it, expect } from 'vitest';
 import { route } from '../router';
 import type { FollowupRequest, Principal } from '../http';
-import { DbConstraintError } from '@postopcare/common';
+import { DbConstraintError, DbPermissionError } from '@postopcare/common';
 import type { SessionContext } from '../ports/db';
 import { makeBundle } from './fakes';
 
@@ -539,5 +539,92 @@ describe('DB constraint errors map to 4xx; hospital lookup receives the RLS cont
     for (const ctx of seen) {
       expect(ctx).toEqual({ userId: 'user-p1', role: 'patient', patientId: 'p1' });
     }
+  });
+});
+
+describe('V19: patient may edit a draft and submit only (fake models the trigger)', () => {
+  const create = (b: ReturnType<typeof makeBundle>) =>
+    route(
+      b.deps,
+      req({ method: 'POST', path: '/followup/rows', principal: patient('p1'), body: fullRowBody() })
+    );
+  const asPatient = (b: ReturnType<typeof makeBundle>, role = 'patient') =>
+    b.db.setSessionContext({ userId: 'user-p1', role, patientId: 'p1' } as SessionContext);
+  const spoofs: [string, Record<string, unknown>][] = [
+    ['status reviewed', { status: 'reviewed' }],
+    ['status pending without submitted_at', { status: 'pending' }],
+    ['reviewed_by (draft kept)', { reviewedBy: 'doc' }],
+    ['doctor_prescribed_doses', { doctorPrescribedDoses: { neoral_tac: '9/9' } }],
+    ['reviewed_at', { reviewedAt: '2026-01-01T00:00:00.000Z' }],
+    ['reviewed_by', { reviewedBy: 'doc-1' }],
+    ['patient_id', { patientId: 'p2' }],
+    ['submitted_at while staying draft', { submittedAt: '2026-01-01T00:00:00.000Z' }],
+  ];
+  for (const role of ['patient', 'caregiver']) {
+    for (const [name, patch] of spoofs) {
+      it(`${role}: raw update of ${name} is rejected and the row is unchanged`, async () => {
+        const b = makeBundle();
+        await create(b);
+        await asPatient(b, role);
+        const before = { ...b.db.rows.get('row-uuid-1')! };
+        await expect(b.db.rawUpdate('row-uuid-1', patch)).rejects.toBeInstanceOf(DbPermissionError);
+        expect(b.db.rows.get('row-uuid-1')).toEqual(before);
+      });
+    }
+  }
+  it('a raw draft -> pending with submitted_at, and patient-entered edits, are allowed', async () => {
+    const b = makeBundle();
+    await create(b);
+    await asPatient(b);
+    await expect(b.db.rawUpdate('row-uuid-1', { notes: 'edited' })).resolves.toBe(true);
+    await expect(
+      b.db.rawUpdate('row-uuid-1', { status: 'pending', submittedAt: '2026-06-02T09:00:00.000Z' })
+    ).resolves.toBe(true);
+    expect(b.db.rows.get('row-uuid-1')!.status).toBe('pending');
+  });
+  it('after submit the row is not writable by the patient at all (invisible to UPDATE)', async () => {
+    const b = makeBundle();
+    await create(b);
+    await route(
+      b.deps,
+      req({ method: 'PUT', path: '/followup/rows/row-uuid-1/submit', principal: patient('p1') })
+    );
+    await asPatient(b);
+    await expect(b.db.rawUpdate('row-uuid-1', { status: 'reviewed' })).resolves.toBe(false);
+  });
+  it('an admin session is not restricted by the patient guard', async () => {
+    const b = makeBundle();
+    await create(b);
+    await b.db.setSessionContext({ userId: 'adm', role: 'admin', patientId: '' } as SessionContext);
+    await expect(
+      b.db.rawUpdate('row-uuid-1', { status: 'reviewed', reviewedBy: 'adm' })
+    ).resolves.toBe(true);
+  });
+  it('update and submit map a DB permission error to 403 FORBIDDEN (never 500)', async () => {
+    const b = makeBundle();
+    await create(b);
+    b.db.updateRow = async () => {
+      throw new DbPermissionError('follow_up_rows_patient_update_guard');
+    };
+    const upd = await route(
+      b.deps,
+      req({
+        method: 'PATCH',
+        path: '/followup/rows/row-uuid-1',
+        principal: patient('p1'),
+        body: JSON.stringify({ notes: 'n' }),
+      })
+    );
+    expect(upd.statusCode).toBe(403);
+    expect(parse(upd.body).error?.code).toBe('FORBIDDEN');
+    b.db.submitRow = async () => {
+      throw new DbPermissionError('follow_up_rows_patient_update_guard');
+    };
+    const sub = await route(
+      b.deps,
+      req({ method: 'PUT', path: '/followup/rows/row-uuid-1/submit', principal: patient('p1') })
+    );
+    expect(sub.statusCode).toBe(403);
+    expect(sub.body).not.toContain('follow_up_rows_patient_update_guard');
   });
 });

@@ -154,7 +154,8 @@ open and unchanged:
 
 1. ~~A patient can change their own `primary_doctor_id` / `procedure_hospital_id`.~~
    **Resolved in the fourth pass (V18), see "Resolved (fourth pass)" below.**
-2. **`fur_patient_update` WITH CHECK does not require `status = 'draft'`.**
+2. ~~`fur_patient_update` WITH CHECK does not require `status = 'draft'`.~~
+   **Resolved in the fourth pass (V19), see "Resolved (fourth pass)" below.**
 3. **`fur_doctor_update` covers every column.** An assigned doctor can edit lab
    values, the engagement hospital and `patient_id` outside the review path,
    with no audit trail.
@@ -218,6 +219,62 @@ New findings and open points (not changed here):
 - **Existing paths:** a patient profile edit that re-sends `primaryDoctorId` /
   `procedureHospitalId` unchanged still succeeds. No other existing API path
   writes these columns. Nothing was left unimplemented.
+
+### Item B: patient could set any status / doctor columns on a draft row (V19)
+
+**Chosen:** a patient or caregiver may edit the patient-entered fields of their
+own DRAFT row and may make exactly one status transition, `draft -> pending`
+(submit). Everything else is rejected by the database.
+
+- **DB (V19, `follow_up_rows_patient_update_guard`):** a `BEFORE UPDATE` row trigger,
+  active only for `app_current_role() IN ('patient','caregiver')`. It rejects: any
+  write when OLD.status is not `draft`; a status other than `draft`/`pending`;
+  a change to `id`, `patient_id`, `created_at`, `doctor_prescribed_doses`,
+  `reviewed_at`, `reviewed_by`, `corrected_by`, `corrected_at`, `correction_reason`;
+  a `submitted_at` change outside the submit transition; and a submit that leaves
+  `submitted_at` NULL. Editable: `pp_date`, `lab_values`, `drug_levels`,
+  `patient_reported_doses`, `weight_kg`, `notes`, `engagement_hospital_id/name`.
+  It raises SQLSTATE `42501`, fixed value-free message, constraint
+  `follow_up_rows_patient_update_guard`. SECURITY INVOKER, `search_path` pinned,
+  no grants. A trigger is required because RLS WITH CHECK cannot see OLD.
+- **Policy (defense in depth):** `fur_patient_update` WITH CHECK now also requires
+  `status IN ('draft','pending')` (`ALTER POLICY`; V5 untouched).
+- **API:** the follow-up adapter maps 42501 to `DbPermissionError` (create, update,
+  submit, attachment writes) and the service maps it to `403 FORBIDDEN`. The HTTP
+  API never accepts `status` or doctor columns, so the only reachable path is the
+  DB guard; extra body fields are ignored (tested).
+- **Tests:** unit (fake models the trigger via `assertPatientUpdateAllowed`; 16
+  patient/caregiver spoof cases, allowed edit and submit, admin unrestricted, 403
+  mapping) and 31 integration tests (12 spoofs x patient/caregiver as raw
+  `postopcare_app` UPDATEs, allowed edits and submit, pending row and other
+  patient's row untouched, admin unrestricted, API edit+submit end to end, API
+  body with spoofed fields ignored).
+- **Mutation check:** trigger disabled: 24 integration tests fail. Trigger disabled
+  and policy reverted to the V5 form: 25 fail. Fake guard made a no-op: 16 unit
+  tests fail. All restored afterwards.
+
+New findings and open points (not changed here):
+
+- **Patient INSERT is still unrestricted (new finding).** `fur_patient_insert`
+  only checks `patient_id`. A patient could INSERT a row directly as `reviewed`
+  with `doctor_prescribed_doses` / `reviewed_*` set (the API never does). V19 only
+  guards UPDATE. Decision needed: extend the guard to INSERT (status must be
+  `draft`, doctor columns NULL).
+- **Pending rows are fully frozen for patients** (as in V5); V19 does not add a
+  withdraw (`pending -> draft`) path.
+- **Admin and doctor sessions are unchanged.** `fur_doctor_update` (open item C)
+  still lets a doctor write any column.
+- **Fake vs. real:** the fake throws `DbPermissionError` directly; the real path
+  gets a pg 42501 converted in `guarded`. The fake models columns present in
+  `FollowupRowRecord` only (no `corrected_*`); those are covered by the integration
+  tests. The service's `submitRow` / `updateRow` SQL already filters `status =
+'draft'`, so a non-draft row yields 404 before the trigger, as before.
+- **Existing paths:** none broken. Submit (including `submitted_at`) and draft
+  edits pass unchanged. `guarded` now also converts a 42501 on insert/attachment
+  writes to `DbPermissionError`, which the service maps to 403 on row create;
+  attachment services do not map it (still a 500, as the raw error was before).
+- A superuser/ops session with no patient/caregiver role context is not
+  restricted by this trigger (it is only for patient/caregiver sessions).
 
 ## Patient + follow-up repositories on real PostgreSQL (second pass)
 
@@ -427,6 +484,12 @@ the file was restored byte-identical.
   403 mapping. Please confirm: admin-only is the right rule, that superuser/ops
   sessions without an admin context are also blocked, the string-based uuid
   comparison, and the open point about other patient-editable header fields.
+
+- **Item B, fourth pass (V19, follow_up_rows patient update guard):** new trigger
+  `trg_follow_up_rows_patient_guard`, tightened `fur_patient_update` WITH CHECK,
+  and 403 mapping in the follow-up service. Please confirm: draft -> pending is the
+  only allowed transition, the immutable column list, `submitted_at` required on
+  submit, and the open point on patient INSERT.
 
 ## Not done / out of scope
 

@@ -699,3 +699,161 @@ describe('attachments', () => {
     expect(no.status).toBe(404);
   });
 });
+describe('V19: patient/caregiver may edit a draft and submit only', () => {
+  const GUARD = 'follow_up_rows_patient_update_guard';
+  type Snap = Record<string, unknown>;
+  let dayCounter = 0;
+  const nextDate = () =>
+    `2028-${String(1 + Math.floor(dayCounter / 28)).padStart(2, '0')}-${String(1 + (dayCounter++ % 28)).padStart(2, '0')}`;
+  const snapshot = async (rowId: string): Promise<Snap> =>
+    (
+      await rows<Snap>(
+        admin,
+        `SELECT status, patient_id, doctor_prescribed_doses, reviewed_at, reviewed_by,
+                corrected_by, corrected_at, correction_reason, submitted_at, notes
+           FROM follow_up_rows WHERE id = $1`,
+        [rowId]
+      )
+    )[0];
+  /** Raw UPDATE as `postopcare_app` with a chosen RLS context (bypasses the API). */
+  async function rawUpdate(
+    role: string,
+    patientId: string,
+    rowId: string,
+    set: string,
+    params: unknown[] = []
+  ): Promise<{ code?: string; constraint?: string; rowCount?: number }> {
+    const c = await app.connect();
+    try {
+      await c.query('BEGIN');
+      await c.query(
+        `SELECT set_config('app.current_user_id',$1,true),
+                set_config('app.current_role',$2,true),
+                set_config('app.current_patient_id',$3,true)`,
+        [role === 'admin' ? id.adminUser : id.patientUserA, role, role === 'admin' ? '' : patientId]
+      );
+      try {
+        const r = await c.query(`UPDATE follow_up_rows SET ${set} WHERE id = $1`, [
+          rowId,
+          ...params,
+        ]);
+        return { rowCount: r.rowCount ?? 0 };
+      } catch (e) {
+        const err = e as { code?: string; constraint?: string };
+        return { code: err.code, constraint: err.constraint };
+      } finally {
+        await c.query('ROLLBACK');
+      }
+    } finally {
+      c.release();
+    }
+  }
+  const spoofs: [string, string, unknown[]][] = [
+    ['status = reviewed', "status = 'reviewed'", []],
+    ['status = reviewed with submitted_at', "status = 'reviewed', submitted_at = now()", []],
+    ['status = pending without submitted_at', "status = 'pending'", []],
+    ['doctor_prescribed_doses', `doctor_prescribed_doses = '{"neoral_tac":"9/9"}'::jsonb`, []],
+    ['reviewed_at', 'reviewed_at = now()', []],
+    ['reviewed_by', 'reviewed_by = $2', [id.doctor1]],
+    ['corrected_by', 'corrected_by = $2', [id.doctor1]],
+    ['corrected_at', 'corrected_at = now()', []],
+    ['correction_reason', "correction_reason = 'x'", []],
+    ['submitted_at while staying draft', 'submitted_at = now()', []],
+    ['patient_id to another patient', 'patient_id = $2', [id.patientB]],
+    [
+      'pending plus reviewed_by',
+      "status = 'pending', submitted_at = now(), reviewed_by = $2",
+      [id.doctor1],
+    ],
+  ];
+  for (const role of ['patient', 'caregiver']) {
+    for (const [name, set, params] of spoofs) {
+      it(`${role}: raw UPDATE of ${name} on own draft is rejected by the DB`, async () => {
+        const rowId = await seedRow(id.patientA, nextDate(), 'draft');
+        const before = await snapshot(rowId);
+        const r = await rawUpdate(role, id.patientA, rowId, set, params);
+        expect(r.code).toBe('42501');
+        // patient_id -> other patient is stopped by the guard first (BEFORE trigger).
+        expect(r.constraint).toBe(GUARD);
+        expect(await snapshot(rowId)).toEqual(before);
+      });
+    }
+  }
+  it('draft -> draft with an edit is allowed; draft -> reviewed is not', async () => {
+    const rowId = await seedRow(id.patientA, nextDate(), 'draft');
+    expect(
+      (await rawUpdate('patient', id.patientA, rowId, "status = 'draft', notes = 'ok'")).rowCount
+    ).toBe(1);
+    expect((await rawUpdate('patient', id.patientA, rowId, "status = 'reviewed'")).code).toBe(
+      '42501'
+    );
+  });
+  it('patient-entered edits and a raw draft -> pending with submitted_at are allowed', async () => {
+    const rowId = await seedRow(id.patientA, nextDate(), 'draft');
+    const edit = await rawUpdate(
+      'patient',
+      id.patientA,
+      rowId,
+      `notes = 'n', weight_kg = 12.5, lab_values = '{"hb":11}'::jsonb, drug_levels = '{"tac_level":5}'::jsonb,
+       patient_reported_doses = '{"pred":"5"}'::jsonb, pp_date = $2::date, engagement_hospital_name = 'Virtual'`,
+      [nextDate()]
+    );
+    expect(edit.rowCount).toBe(1);
+    const sub = await rawUpdate(
+      'caregiver',
+      id.patientA,
+      rowId,
+      "status = 'pending', submitted_at = now()"
+    );
+    expect(sub.rowCount).toBe(1);
+  });
+  it('a pending row is invisible to the patient UPDATE (0 rows), including status spoofs', async () => {
+    const rowId = await seedRow(id.patientA, nextDate(), 'pending');
+    expect((await rawUpdate('patient', id.patientA, rowId, "status = 'reviewed'")).rowCount).toBe(
+      0
+    );
+    expect(await statusOf(rowId)).toBe('pending');
+  });
+  it("a patient cannot touch another patient's draft (0 rows)", async () => {
+    const rowB = await seedRow(id.patientB, nextDate(), 'draft');
+    expect((await rawUpdate('patient', id.patientA, rowB, "notes = 'x'")).rowCount).toBe(0);
+  });
+  it('admin is not restricted by the patient guard', async () => {
+    const rowId = await seedRow(id.patientA, nextDate(), 'draft');
+    const r = await rawUpdate(
+      'admin',
+      id.patientA,
+      rowId,
+      "status = 'reviewed', reviewed_at = now()"
+    );
+    expect(r.rowCount).toBe(1);
+  });
+  it('API: edit then submit still works end to end and stamps submitted_at', async () => {
+    const created = await call('POST', '/followup/rows', as.patientA(), fullBody(nextDate()));
+    expect(created.status).toBe(201);
+    const rowId = created.json.data.id as string;
+    expect(
+      (await call('PATCH', `/followup/rows/${rowId}`, as.patientA(), { notes: 'v2' })).status
+    ).toBe(200);
+    const sub = await call('PUT', `/followup/rows/${rowId}/submit`, as.patientA());
+    expect(sub.status).toBe(200);
+    const snap = await snapshot(rowId);
+    expect(snap.status).toBe('pending');
+    expect(snap.submitted_at).toEqual(SUBMIT_TIME);
+    expect(snap.reviewed_by).toBeNull();
+  });
+  it('API: status / doctor fields in the PATCH body cannot change the row', async () => {
+    const rowId = await seedRow(id.patientA, nextDate(), 'draft');
+    const r = await call('PATCH', `/followup/rows/${rowId}`, as.patientA(), {
+      notes: 'x',
+      status: 'reviewed',
+      doctorPrescribedDoses: { neoral_tac: '9/9' },
+      reviewedBy: id.doctor1,
+    });
+    expect(r.status).toBeLessThan(500);
+    expect(await statusOf(rowId)).toBe('draft');
+    const snap = await snapshot(rowId);
+    expect(snap.doctor_prescribed_doses).toBeNull();
+    expect(snap.reviewed_by).toBeNull();
+  });
+});

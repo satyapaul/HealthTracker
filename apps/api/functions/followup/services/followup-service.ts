@@ -15,7 +15,7 @@
  *  - One row per (patient, pp_date).
  *  - No PHI in logs or error messages; all DB work runs under RLS context.
  */
-import { DbConstraintError } from '@postopcare/common';
+import { DbConstraintError, DbPermissionError } from '@postopcare/common';
 import { AppError } from '../envelope';
 import type { FollowupDeps } from '../deps';
 import type { Principal } from '../http';
@@ -54,6 +54,9 @@ function patientSessionContext(principal: Principal): { ctx: SessionContext; pat
  * transaction rolled back) to a 4xx. Anything else is re-thrown unchanged (5xx).
  */
 function mapConstraintError(err: unknown): never {
+  if (err instanceof DbPermissionError) {
+    throw new AppError('FORBIDDEN', 'You are not permitted to make this change');
+  }
   if (err instanceof DbConstraintError) {
     if (err.kind === 'unique') {
       throw new AppError('CONFLICT', 'A follow-up row already exists for this date', {
@@ -236,22 +239,24 @@ export async function submitRow(
   const { ctx } = patientSessionContext(principal);
   const submittedAt = deps.clock.now().toISOString();
 
-  const row = await deps.db.transaction(async (repo) => {
-    await repo.setSessionContext(ctx);
-    const existing = await repo.findRowById(id);
-    if (!existing) {
-      throw new AppError('NOT_FOUND', 'Follow-up row not found');
-    }
-    if (existing.status !== 'draft') {
-      throw new AppError('CONFLICT', 'Only a draft row can be submitted');
-    }
-    // Completeness: engagement hospital (guaranteed on a created row) + at least
-    // one lab value.
-    if (Object.keys(existing.labValues).length === 0) {
-      throw new AppError('VALIDATION_ERROR', 'At least one lab value is required to submit');
-    }
-    return repo.submitRow(id, submittedAt);
-  });
+  const row = await deps.db
+    .transaction(async (repo) => {
+      await repo.setSessionContext(ctx);
+      const existing = await repo.findRowById(id);
+      if (!existing) {
+        throw new AppError('NOT_FOUND', 'Follow-up row not found');
+      }
+      if (existing.status !== 'draft') {
+        throw new AppError('CONFLICT', 'Only a draft row can be submitted');
+      }
+      // Completeness: engagement hospital (guaranteed on a created row) + at least
+      // one lab value.
+      if (Object.keys(existing.labValues).length === 0) {
+        throw new AppError('VALIDATION_ERROR', 'At least one lab value is required to submit');
+      }
+      return repo.submitRow(id, submittedAt);
+    })
+    .catch(mapConstraintError);
 
   if (!row) {
     throw new AppError('NOT_FOUND', 'Follow-up row not found');

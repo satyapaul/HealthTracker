@@ -15,6 +15,7 @@
 import {
   assertNotPrivileged,
   classifyPgError,
+  classifyPgPermissionError,
   setRlsContext,
   withTransaction,
   type Pool,
@@ -144,7 +145,7 @@ async function guarded<T>(fn: () => Promise<T>): Promise<T> {
   try {
     return await fn();
   } catch (err) {
-    throw classifyPgError(err) ?? err;
+    throw classifyPgError(err) ?? classifyPgPermissionError(err) ?? err;
   }
 }
 
@@ -236,10 +237,12 @@ class PgFollowupRepository implements FollowupRepository, AttachmentRepository {
 
   async submitRow(id: string, submittedAt: string): Promise<FollowupRowRecord | null> {
     if (!isUuid(id)) return null;
-    const { rows } = await this.client.query<RowRow>(
-      `UPDATE follow_up_rows AS r SET status = 'pending', submitted_at = $2::timestamptz
-        WHERE r.id = $1 AND r.status = 'draft' RETURNING ${ROW_COLUMNS}`,
-      [id, submittedAt]
+    const { rows } = await guarded(() =>
+      this.client.query<RowRow>(
+        `UPDATE follow_up_rows AS r SET status = 'pending', submitted_at = $2::timestamptz
+          WHERE r.id = $1 AND r.status = 'draft' RETURNING ${ROW_COLUMNS}`,
+        [id, submittedAt]
+      )
     );
     return rows[0] ? toRow(rows[0]) : null;
   }
