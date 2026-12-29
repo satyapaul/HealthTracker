@@ -157,8 +157,9 @@ export function assertDoctorUpdateAllowed(
  *   - patient/caregiver: only rows with patient_id === ctx.patientId visible;
  *     UPDATE allowed only while status === 'draft'.
  *   - admin: all rows visible.
- *   - doctor: rows for assigned patients only (mirrors the V6 fur_doctor_select
- *     policy joined through doctor_patient_assignments); unassigned -> none.
+ *   - doctor: non-draft rows (V21) for assigned patients only (mirrors the V6
+ *     fur_doctor_select policy joined through doctor_patient_assignments);
+ *     unassigned -> none.
  */
 export class FakeDb implements DbPort, FollowupRepository, AttachmentRepository {
   public rows = new Map<string, FollowupRowRecord>();
@@ -195,8 +196,10 @@ export class FakeDb implements DbPort, FollowupRepository, AttachmentRepository 
       return !!ctx.patientId && row.patientId === ctx.patientId;
     }
     if (ctx.role === 'doctor') {
-      // V6 fur_doctor_select: visible only for assigned patients.
-      return this.assignments.get(ctx.userId)?.has(row.patientId) ?? false;
+      // V6 fur_doctor_select as tightened by V21: assigned patients, non-draft rows only.
+      return (
+        row.status !== 'draft' && (this.assignments.get(ctx.userId)?.has(row.patientId) ?? false)
+      );
     }
     return false;
   }

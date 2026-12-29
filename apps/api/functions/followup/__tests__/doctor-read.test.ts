@@ -75,6 +75,31 @@ describe('GET /followup/patients/{patientId}/rows', () => {
     expect(body.data?.rows).toHaveLength(2);
   });
 
+  it('V21: an assigned doctor does not see DRAFT rows, an admin does', async () => {
+    const b = makeBundle();
+    seedTwoRows(b);
+    b.db.rows.set('r3', {
+      ...b.db.rows.get('r1')!,
+      id: 'r3',
+      ppDate: '2026-06-20',
+      status: 'draft',
+    });
+    b.db.rows.set('r4', {
+      ...b.db.rows.get('r1')!,
+      id: 'r4',
+      ppDate: '2026-06-10',
+      status: 'reviewed',
+    });
+    b.db.assign('doctor-1', 'p1');
+    const asDoctor = await route(
+      b.deps,
+      req({ method: 'GET', path: PATH, principal: doctor('doctor-1') })
+    );
+    const ids = (parse(asDoctor.body).data?.rows as { id: string }[]).map((r) => r.id).sort();
+    expect(ids).toEqual(['r1', 'r2', 'r4']);
+    const asAdmin = await route(b.deps, req({ method: 'GET', path: PATH, principal: admin }));
+    expect(parse(asAdmin.body).data?.rows).toHaveLength(4);
+  });
   it('returns an EMPTY list for an unassigned doctor (RLS, no leak) (200)', async () => {
     const b = makeBundle();
     seedTwoRows(b);

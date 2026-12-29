@@ -57,8 +57,14 @@ export class FakeDb implements DbPort, PatientRepository {
   // WP 3.4 dashboard support: doctor assignments + follow-up engagements.
   /** `${doctorId}:${patientId}` entries (doctor_patient_assignments). */
   public assignments = new Set<string>();
-  /** Follow-up engagements: patientId -> list of { hospitalId, pending }. */
-  public engagements = new Map<string, { hospitalId: string; pending: boolean }[]>();
+  /**
+   * Follow-up engagements: patientId -> list of { hospitalId, pending, draft }.
+   * A draft engagement is invisible to the doctor dashboard (V21).
+   */
+  public engagements = new Map<
+    string,
+    { hospitalId: string; pending: boolean; draft: boolean }[]
+  >();
 
   constructor(private clock: Clock) {}
 
@@ -68,9 +74,9 @@ export class FakeDb implements DbPort, PatientRepository {
   }
 
   /** Test helper: add a follow-up engagement for a patient at a hospital. */
-  addEngagement(patientId: string, hospitalId: string, pending: boolean): void {
+  addEngagement(patientId: string, hospitalId: string, pending: boolean, draft = false): void {
     if (!this.engagements.has(patientId)) this.engagements.set(patientId, []);
-    this.engagements.get(patientId)!.push({ hospitalId, pending });
+    this.engagements.get(patientId)!.push({ hospitalId, pending, draft });
   }
 
   async transaction<T>(fn: (repo: PatientRepository) => Promise<T>): Promise<T> {
@@ -172,7 +178,8 @@ export class FakeDb implements DbPort, PatientRepository {
     const out: DashboardPatientRecord[] = [];
     for (const row of this.rows.values()) {
       if (!this.assignments.has(`${ctx.userId}:${row.id}`)) continue;
-      const engagements = this.engagements.get(row.id) ?? [];
+      // V21: the doctor never sees DRAFT rows, so draft engagements do not count.
+      const engagements = (this.engagements.get(row.id) ?? []).filter((e) => !e.draft);
       if (hospitalId !== null && !engagements.some((e) => e.hospitalId === hospitalId)) {
         continue; // no engagement at the filtered hospital
       }

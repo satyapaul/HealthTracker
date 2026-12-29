@@ -113,6 +113,34 @@ describe('GET /patients — doctor dashboard (D-13)', () => {
     expect(((list[0] as Record<string, unknown>).patient as Record<string, unknown>).id).toBe('p1');
   });
 
+  it('V21: draft engagements are not counted and do not satisfy the hospital filter', async () => {
+    const b = makeBundle();
+    seedPatient(b.db, 'p1', 'Alice');
+    seedPatient(b.db, 'p2', 'Bob');
+    b.db.assign('d1', 'p1');
+    b.db.assign('d1', 'p2');
+    b.db.addEngagement('p1', H_SHMS, true);
+    b.db.addEngagement('p1', H_SHMS, false, true); // draft: invisible to the doctor
+    b.db.addEngagement('p2', H_AIIMS, false, true); // draft only
+    const all = await route(
+      b.deps,
+      req({ method: 'GET', path: '/patients', principal: doctor('d1') })
+    );
+    const list = (all.body ? parse(all.body).data : null) as {
+      patients: { patient: { id: string }; pendingSubmissionCount: number }[];
+    };
+    expect(list.patients.find((e) => e.patient.id === 'p1')?.pendingSubmissionCount).toBe(1);
+    const filtered = await route(
+      b.deps,
+      req({
+        method: 'GET',
+        path: '/patients',
+        principal: doctor('d1'),
+        query: { hospital_id: H_AIIMS },
+      })
+    );
+    expect((parse(filtered.body).data as { patients: unknown[] }).patients).toHaveLength(0);
+  });
   it('no filter returns all assigned patients', async () => {
     const b = makeBundle();
     seedPatient(b.db, 'p1', 'Alice');

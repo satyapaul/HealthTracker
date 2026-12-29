@@ -158,7 +158,8 @@ open and unchanged:
    **Resolved in the fourth pass (V19), see "Resolved (fourth pass)" below.**
 3. ~~`fur_doctor_update` covers every column.~~
    **Resolved in the fourth pass (V20), see "Resolved (fourth pass)" below.**
-4. **`fur_doctor_select` shows DRAFT rows** to the assigned doctor.
+4. ~~`fur_doctor_select` shows DRAFT rows to the assigned doctor.~~
+   **Resolved in the fourth pass (V21), see "Resolved (fourth pass)" below.**
 5. **An assigned non-primary doctor gets Virtual only** from the hospital picker.
 
 ## Resolved (fourth pass)
@@ -334,6 +335,54 @@ hospital-correction columns. The database rejects everything else.
   current review path.
 - Superuser/ops sessions with no doctor role context are not restricted by this
   trigger.
+
+### Item D: an assigned doctor could see DRAFT follow-up rows (V21)
+
+**Chosen:** a doctor sees and updates only non-draft rows (`pending`, `reviewed`).
+A draft behaves as if it did not exist for a doctor. Admin visibility is unchanged;
+patient/caregiver see their own drafts as before.
+
+- **DB (V21, policy change only):** `ALTER POLICY fur_doctor_select` now also requires
+  `status IN ('pending','reviewed')`; `fur_doctor_update` gets the same predicate in
+  USING and WITH CHECK, so the write path does not rely on the SELECT policy being
+  applied. V5/V6 are untouched. Tables whose doctor policies sub-select
+  `follow_up_rows` run that sub-select under RLS, so they inherit the rule.
+- **API effects:** `GET /followup/patients/{id}/rows` (doctor) omits drafts.
+  `PUT /followup/rows/{id}/response` on a draft is now `404 NOT_FOUND` (it was `409`)
+  because `findRowForReview` no longer finds it. The doctor dashboard
+  `GET /patients`: the pending count already counted only `pending`; the hospital
+  filter (an `EXISTS` over `follow_up_rows`) no longer matches on a draft-only
+  engagement, so a patient whose only row at a hospital is a draft is not listed for
+  that hospital filter (still listed in the unfiltered dashboard).
+- **Tests:** unit (fakes model the rule: followup, dose and patient dashboard;
+  doctor-read test; dose draft now 404; dashboard draft engagement) and 8
+  integration tests as raw `postopcare_app` doctor sessions and through the
+  handlers (SELECT, count, FOR UPDATE, UPDATE, child-table sub-selects,
+  pending -> draft refused, patient still sees own draft, review of a draft is 404
+  and writes nothing, chart list, dashboard).
+- **Old behavior asserted by tests and changed:** `dose.integration.test.ts` draft
+  review `409` -> `404`; the V20 test "draft row being reviewed" expected the guard
+  error and now expects 0 rows matched; `dose.test.ts` draft review `409` -> `404`;
+  `patient.integration.test.ts` seeded patient C's only row as a draft and relied on
+  it for the Virtual-hospital filter, now seeded `reviewed`.
+- **Mutation check:** both policies reverted to the V6 form: 9 integration tests
+  fail. Fakes made to show drafts: 3 unit tests fail. Both restored afterwards.
+
+New findings and open points (not changed here):
+
+- **Doctor corrections on draft rows (V20 open point) are now moot:** a doctor can
+  no longer touch a draft at all, so the hospital correction path applies to
+  pending/reviewed rows only.
+- **No draft signal for doctors.** A doctor cannot see that a draft exists (no count,
+  no placeholder).
+- **Admin sees drafts.** Unchanged by decision; the admin role is not restricted.
+- **Fake vs. real:** the patient fake models drafts through an extra flag on test
+  engagements (`addEngagement(..., draft)`), the real SQL through RLS. The dose
+  fake and followup fake filter on `status` in `canSee`; Postgres applies the policy
+  to every statement including `FOR UPDATE`.
+- **Existing paths:** a client that relied on `409` for reviewing a draft now gets
+  `404`. No harness or web code branches on it. A doctor reaching a draft by id
+  (attachments, presign, etc.) gets not-found like an unassigned doctor.
 
 ## Patient + follow-up repositories on real PostgreSQL (second pass)
 
@@ -556,6 +605,11 @@ the file was restored byte-identical.
   the session user, correction needs a non-blank reason and a fresh `corrected_at`,
   corrections are allowed on any status, and `corrected_*` cannot be written
   without a hospital change.
+
+- **Item D, fourth pass (V21, doctors do not see draft rows):** `fur_doctor_select`
+  and `fur_doctor_update` now require `status IN ('pending','reviewed')`. Please
+  confirm: doctors never see drafts (not even a count), review of a draft changes
+  from 409 to 404, and the dashboard hospital filter ignores draft-only engagements.
 
 ## Not done / out of scope
 

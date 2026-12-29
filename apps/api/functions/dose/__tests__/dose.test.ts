@@ -132,7 +132,7 @@ describe('PUT /followup/rows/{id}/response (doctor review)', () => {
     expect(b.db.doseChanges).toHaveLength(0);
   });
 
-  it('rejects reviewing a non-pending (draft) row', async () => {
+  it('a draft row is not found for a doctor (V21: drafts are invisible, 404 not 409)', async () => {
     const b = makeBundle();
     b.db.seedRow({ id: ROW, patientId: 'p1', status: 'draft', patientReportedDoses: {} });
     b.db.assign('d1', 'p1');
@@ -145,8 +145,9 @@ describe('PUT /followup/rows/{id}/response (doctor review)', () => {
         body: JSON.stringify({ doctorPrescribedDoses: { pred: '5' }, additionalTests: [] }),
       })
     );
-    expect(res.statusCode).toBe(409);
-    expect(parse(res.body).error?.code).toBe('CONFLICT');
+    expect(res.statusCode).toBe(404);
+    expect(b.db.responses.size).toBe(0);
+    expect(b.db.doseChanges).toHaveLength(0);
   });
 
   it('rejects a second review of the same row (one response per row)', async () => {

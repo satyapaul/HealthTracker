@@ -569,6 +569,26 @@ describe('GET /followup/patients/{id}/rows (doctor/admin chart read)', () => {
     expect(rs.map((x) => x.ppDate)).toEqual([...rs.map((x) => x.ppDate)].sort().reverse());
   });
 
+  it('V21: the assigned doctor never gets DRAFT rows in the chart list; admin does', async () => {
+    const draft = await seedRow(id.patientA, '2027-02-01', 'draft');
+    const pend = await seedRow(id.patientA, '2027-02-02', 'pending');
+    try {
+      const d = await call('GET', `/followup/patients/${id.patientA}/rows`, as.doctor1());
+      const ids = (d.json.data.rows as { id: string; status: string }[]).map((x) => x.id);
+      expect(ids).toContain(pend);
+      expect(ids).not.toContain(draft);
+      expect((d.json.data.rows as { status: string }[]).every((x) => x.status !== 'draft')).toBe(
+        true
+      );
+      const a = await call('GET', `/followup/patients/${id.patientA}/rows`, as.admin());
+      expect((a.json.data.rows as { id: string }[]).map((x) => x.id)).toContain(draft);
+      // the patient still sees their own draft
+      const p = await call('GET', '/followup/rows', as.patientA());
+      expect((p.json.data.rows as { id: string }[]).map((x) => x.id)).toContain(draft);
+    } finally {
+      await admin.query('DELETE FROM follow_up_rows WHERE id = ANY($1)', [[draft, pend]]);
+    }
+  });
   it('the same doctor gets [] for a patient they are NOT assigned to', async () => {
     await seedRow(id.patientB, '2026-11-03', 'pending');
     const r = await call('GET', `/followup/patients/${id.patientB}/rows`, as.doctor1());

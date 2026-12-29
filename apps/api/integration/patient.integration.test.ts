@@ -87,7 +87,7 @@ const fullChart = (maxId: string) => ({
 async function seedRow(
   patientId: string,
   ppDate: string,
-  status: 'draft' | 'pending',
+  status: 'draft' | 'pending' | 'reviewed',
   hospitalId: string
 ) {
   await admin.query(
@@ -138,12 +138,12 @@ beforeAll(async () => {
        ($1,$2,$4), ($1,$3,$4)`,
     [id.doctor1, id.patientA, id.patientC, id.adminUser]
   );
-  // Patient A: 2 pending (one at hospital 1, one at 2) + 1 draft; patient C: 1 reviewed-like
-  // draft only at the Virtual hospital; patient B (unassigned) has a pending row at hospital 1.
+  // Patient A: 2 pending (one at hospital 1, one at 2) + 1 draft; patient C: 1 reviewed
+  // row only at the Virtual hospital (V21: a draft would be invisible to the doctor); patient B (unassigned) has a pending row at hospital 1.
   await seedRow(id.patientA, '2026-06-01', 'pending', id.hospital);
   await seedRow(id.patientA, '2026-06-08', 'pending', id.hospital2);
   await seedRow(id.patientA, '2026-06-15', 'draft', id.hospital);
-  await seedRow(id.patientC, '2026-06-01', 'draft', VIRTUAL_HOSPITAL_ID);
+  await seedRow(id.patientC, '2026-06-01', 'reviewed', VIRTUAL_HOSPITAL_ID);
   await seedRow(id.patientB, '2026-06-01', 'pending', id.hospital);
 });
 
@@ -377,6 +377,22 @@ describe('GET /patients as a doctor (dashboard)', () => {
       hospital_id: randomUUID(),
     });
     expect(none.json.data.patients).toEqual([]);
+  });
+
+  it('V21: a draft-only engagement is not counted and does not satisfy the hospital filter', async () => {
+    // Patient C has a reviewed row at Virtual only; add a draft at hospital 2.
+    await seedRow(id.patientC, '2026-07-01', 'draft', id.hospital2);
+    const h2 = await call('GET', '/patients', as.doctor1(), undefined, {
+      hospital_id: id.hospital2,
+    });
+    expect(h2.json.data.patients.map((e: { patient: { id: string } }) => e.patient.id)).toEqual([
+      id.patientA,
+    ]);
+    const all = await call('GET', '/patients', as.doctor1());
+    const c = all.json.data.patients.find(
+      (e: { patient: { id: string } }) => e.patient.id === id.patientC
+    );
+    expect(c).toMatchObject({ pendingSubmissionCount: 0, hasPending: false });
   });
 
   it('an unassigned doctor sees no patients', async () => {

@@ -103,7 +103,10 @@ export class FakeDb implements DbPort, DoseRepository {
       return !!ctx.patientId && row.patientId === ctx.patientId;
     }
     if (ctx.role === 'doctor') {
-      return this.assignments.get(ctx.userId)?.has(row.patientId) ?? false;
+      // V21: a doctor never sees DRAFT rows.
+      return (
+        row.status !== 'draft' && (this.assignments.get(ctx.userId)?.has(row.patientId) ?? false)
+      );
     }
     return false;
   }

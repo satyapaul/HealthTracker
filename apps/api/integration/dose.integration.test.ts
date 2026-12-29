@@ -342,10 +342,10 @@ describe('who may review', () => {
 });
 
 describe('row state guards', () => {
-  it('a draft row and an already-reviewed row return 409; unknown/non-uuid ids return 404', async () => {
+  it('an already-reviewed row returns 409; a DRAFT row (V21: invisible to doctors), unknown and non-uuid ids return 404', async () => {
     const draft = await seedRow(id.patientA, '2026-06-04', 'draft');
     const done = await seedRow(id.patientA, '2026-06-05', 'reviewed');
-    expect((await review(draft, as.doctor1(), { pred: '5' })).status).toBe(409);
+    expect((await review(draft, as.doctor1(), { pred: '5' })).status).toBe(404);
     expect((await review(done, as.doctor1(), { pred: '5' })).status).toBe(409);
     expect((await review(randomUUID(), as.doctor1(), { pred: '5' })).status).toBe(404);
     expect((await review('not-a-uuid', as.doctor1(), { pred: '5' })).status).toBe(404);
@@ -626,7 +626,7 @@ describe('V20 (open item C): an assigned doctor may change only review + hospita
       await admin.query('DELETE FROM follow_up_rows WHERE id = $1', [rowId]);
     }
   });
-  it('rejects a reviewed row being reviewed again, and a draft row being reviewed', async () => {
+  it('rejects a reviewed row being reviewed again; a draft row matches 0 rows (V21: invisible)', async () => {
     const done = await seedRow(id.patientA, '2026-06-22', 'reviewed');
     const draft = await seedRow(id.patientA, '2026-06-23', 'draft');
     try {
@@ -636,12 +636,14 @@ describe('V20 (open item C): an assigned doctor may change only review + hospita
           [done, id.doctor1]
         )
       ).rejects.toMatchObject(GUARD);
-      await expect(
-        asDoctor(
-          `UPDATE follow_up_rows SET status = 'reviewed', reviewed_at = now(), reviewed_by = $2 WHERE id = $1`,
-          [draft, id.doctor1]
-        )
-      ).rejects.toMatchObject(GUARD);
+      // V21: the draft is invisible to the doctor, so the UPDATE matches nothing
+      // (before V21 the V20 guard rejected it).
+      const r = await asDoctor(
+        `UPDATE follow_up_rows SET status = 'reviewed', reviewed_at = now(), reviewed_by = $2 WHERE id = $1`,
+        [draft, id.doctor1]
+      );
+      expect(r.rowCount).toBe(0);
+      expect((await rowState(draft)).status).toBe('draft');
     } finally {
       await admin.query('DELETE FROM follow_up_rows WHERE id = ANY($1)', [[done, draft]]);
     }
@@ -739,5 +741,97 @@ describe('V20 (open item C): an assigned doctor may change only review + hospita
     const before = await rows(admin, q, [rowId]);
     expect((await review(rowId, as.doctor1(), { neoral_tac: '3/2' })).status).toBe(200);
     expect(await rows(admin, q, [rowId])).toEqual(before);
+  });
+});
+describe('V21 (open item D): an assigned doctor sees only non-draft rows', () => {
+  const sess = (userId: string, role: 'doctor' | 'admin') => ({ userId, role, patientId: null });
+  const as1 = <T>(fn: (c: Parameters<Parameters<typeof withRlsTransaction>[2]>[0]) => Promise<T>) =>
+    withRlsTransaction(app, sess(id.doctor1, 'doctor'), fn as never) as Promise<T>;
+  const created: string[] = [];
+  afterAll(async () => {
+    if (created.length) {
+      await admin.query('DELETE FROM follow_up_rows WHERE id = ANY($1)', [created]);
+    }
+  });
+  async function seed(status: 'draft' | 'pending' | 'reviewed', date: string) {
+    const rowId = await seedRow(id.patientA, date, status);
+    created.push(rowId);
+    return rowId;
+  }
+  it('raw SELECT as the assigned doctor returns pending and reviewed, never draft', async () => {
+    const d = await seed('draft', '2027-01-01');
+    const p = await seed('pending', '2027-01-02');
+    const r = await seed('reviewed', '2027-01-03');
+    const res = await as1((c) =>
+      c.query('SELECT id, status FROM follow_up_rows WHERE id = ANY($1)', [[d, p, r]])
+    );
+    expect((res.rows as { id: string; status: string }[]).map((x) => x.id).sort()).toEqual(
+      [p, r].sort()
+    );
+    expect((res.rows as { status: string }[]).some((x) => x.status === 'draft')).toBe(false);
+  });
+  it('a count over the patient rows excludes drafts for the doctor, includes them for admin', async () => {
+    const d = await seed('draft', '2027-01-04');
+    const q = 'SELECT count(*)::int AS n FROM follow_up_rows WHERE id = $1';
+    expect((await as1((c) => c.query(q, [d]))).rows[0].n).toBe(0);
+    const a = await withRlsTransaction(app, sess(id.adminUser, 'admin'), (c) => c.query(q, [d]));
+    expect(a.rows[0].n).toBe(1);
+  });
+  it('SELECT ... FOR UPDATE and UPDATE on a draft match nothing and change nothing', async () => {
+    const d = await seed('draft', '2027-01-05');
+    const lock = await as1((c) =>
+      c.query('SELECT id FROM follow_up_rows WHERE id = $1 FOR UPDATE', [d])
+    );
+    expect(lock.rowCount).toBe(0);
+    const upd = await as1((c) =>
+      c.query(
+        `UPDATE follow_up_rows SET status = 'reviewed', reviewed_at = now(), reviewed_by = $2
+          WHERE id = $1`,
+        [d, id.doctor1]
+      )
+    );
+    expect(upd.rowCount).toBe(0);
+    const s = await rowState(d);
+    expect(s.status).toBe('draft');
+    expect(s.reviewed_by).toBeNull();
+  });
+  it('a draft is invisible even through the attachment/dose sub-selects (no child rows leak)', async () => {
+    const d = await seed('draft', '2027-01-06');
+    const res = await as1((c) =>
+      c.query(
+        `SELECT (SELECT count(*) FROM follow_up_rows WHERE id = $1)::int AS rows_seen,
+                (SELECT count(*) FROM doctor_responses WHERE follow_up_row_id = $1)::int AS resp,
+                (SELECT count(*) FROM dose_changes WHERE follow_up_row_id = $1)::int AS doses`,
+        [d]
+      )
+    );
+    expect(res.rows[0]).toEqual({ rows_seen: 0, resp: 0, doses: 0 });
+  });
+  it('a doctor cannot turn a pending row back into a draft', async () => {
+    // Refused by the V20 trigger; V21 WITH CHECK is a second barrier on the same write.
+    const p = await seed('pending', '2027-01-07');
+    await expect(
+      as1((c) => c.query(`UPDATE follow_up_rows SET status = 'draft' WHERE id = $1`, [p]))
+    ).rejects.toMatchObject({ code: expect.stringMatching(/^(42501)$/) });
+    expect((await rowState(p)).status).toBe('pending');
+  });
+  it('a patient still sees their own draft', async () => {
+    const d = await seed('draft', '2027-01-08');
+    const own = await withRlsTransaction(
+      app,
+      { userId: id.patientUserA, role: 'patient', patientId: id.patientA },
+      (c) => c.query('SELECT id FROM follow_up_rows WHERE id = $1', [d])
+    );
+    expect(own.rowCount).toBe(1);
+  });
+  it('API: reviewing a draft is 404 and writes nothing; reviewing a pending row still works', async () => {
+    const d = await seed('draft', '2027-01-09');
+    const p = await seed('pending', '2027-01-10');
+    expect((await review(d, as.doctor1(), { pred: '5' })).status).toBe(404);
+    expect(await countOf('dose_changes', d)).toBe(0);
+    expect(await countOf('doctor_responses', d)).toBe(0);
+    expect((await rowState(d)).status).toBe('draft');
+    expect((await review(p, as.doctor1(), { pred: '5' })).status).toBe(200);
+    expect((await rowState(p)).status).toBe('reviewed');
   });
 });
