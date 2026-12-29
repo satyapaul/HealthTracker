@@ -36,7 +36,27 @@ shared environment.
 
 ## Resolved open items
 
-4. **OTP send rate limit was not atomic** (`INCR` then `EXPIRE`). RESOLVED: new
+1. **`chat_mark_read()` had no authorization check.** RESOLVED by new migration
+   **V15** (same signature, `CREATE OR REPLACE`; V11 untouched). The reader is the
+   session user (`app_current_user_id()`); a different `p_reader_id` (or NULL) is
+   rejected with `42501`. The message must be visible to the caller under the V11
+   chat rules, re-stated inside the definer function because it bypasses RLS:
+   patient/caregiver need a released message in their own `patient_care_team`
+   thread (never `doctor_internal_consult`, never held-for-scan); a doctor needs to
+   be the patient's `primary_doctor_id` (the only doctor branch V11 has; Phase 6
+   grants will extend it). A non-visible or unknown id is a silent no-op. Still
+   append-once, `SECURITY DEFINER`, `search_path = public, pg_temp`, EXECUTE
+   revoked from PUBLIC and granted to the app role only. Choice made on the
+   user's behalf: admins get no read receipts (they can read messages but are not
+   care-team participants). The chat domain needed no code change (the port
+   already passes the session user as reader). The older `rls` test that marked
+   read with another user's id as the reader asserted the vulnerability; it now
+   passes the caller's own id. New `integration/chat-mark-read.integration.test.ts`
+   (12 tests): cross-patient, internal-consult, held message, reader spoof and
+   NULL, own-thread success, idempotency, primary vs non-primary doctor, admin,
+   unknown id, PUBLIC execute revoked and no direct UPDATE.
+
+2. **OTP send rate limit was not atomic** (`INCR` then `EXPIRE`). RESOLVED: new
    `RedisPort.incrWithExpire(key, ttlSeconds)` runs `INCR` and, if the key has
    no TTL (new key, or an orphan left by a crash), `EXPIRE` in one Lua script on
    Redis. It is self-healing: a counter already stuck at TTL -1 gets a TTL on the
@@ -46,7 +66,7 @@ shared environment.
    and not blocked forever; 4th send is 429. `incr`/`expire` stay on the port,
    unused by this flow.
 
-5. **Strict RLS normalizer vs. new users.** RESOLVED (design choice made on the
+3. **Strict RLS normalizer vs. new users.** RESOLVED (design choice made on the
    user's behalf; needs sign-off). `normalizeAuthorizerContext` is unchanged and
    stays strict (patient/caregiver require a `patientId`). New named opt-in
    `normalizeAuthContextAllowingUnlinkedPatient` in `@postopcare/common` allows
@@ -67,13 +87,8 @@ shared environment.
 
 ## Open items needing a decision (not changed)
 
-(Items 4 and 5 moved to "Resolved open items" above; numbering of the rest kept.)
+(Items 1, 4 and 5 moved to "Resolved open items" above; numbering of the rest kept.)
 
-1. **`chat_mark_read()` has no authorization check.** It is `SECURITY DEFINER`
-   (bypasses RLS) and accepts any message id and any reader id, so any caller
-   can append any reader to any message, including another patient's. Integrity
-   of read receipts only (it appends; it reveals nothing), but it is an
-   authorization gap. Needs a new migration to add membership checks.
 2. **Virus-scan release path.** After V13 the app role cannot `UPDATE
 chat_messages`, which is how the (not yet written) virus-scan adapter would set
    `is_released = TRUE`. It needs a narrow `SECURITY DEFINER` function that can
@@ -249,7 +264,7 @@ the file was restored byte-identical.
 - Hospital picker's reliance on `hda_patient_select` (V14) and the doctor
   affiliation policies.
 - The characterization findings above (doctor update scope, non-primary doctor).
-- No V15 migration was added.
+- Migration V15 (chat_mark_read authorization) was added; items 2 and 3 may add more.
 
 ## Sign-off needed (open-items fix)
 
@@ -260,6 +275,11 @@ the file was restored byte-identical.
   context). The design choice (keep the default strict, add an auth-only named
   opt-in for the unlinked `patient`, caregiver stays strict) was made on the
   user's behalf. Please confirm it and the guard test's allow-list.
+
+- **Item 1 (chat_mark_read authorization, V15):** authorization/RLS change in a
+  `SECURITY DEFINER` function. Please review the visibility predicate against
+  V11, the decision to reject (not ignore) a mismatched reader id, and the
+  decision to exclude admins from read receipts (made on the user's behalf).
 
 ## Not done / out of scope
 

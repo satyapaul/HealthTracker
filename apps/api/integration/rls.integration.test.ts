@@ -388,14 +388,14 @@ describe('immutable records are append-only (every role, including admin)', () =
 
   it('read receipts still work through chat_mark_read() (the sole permitted mutation)', async () => {
     await withRlsTransaction(app, as.patientA(), (c) =>
-      c.query('SELECT chat_mark_read($1, $2)', [id.msgA, id.doctor1])
+      c.query('SELECT chat_mark_read($1, $2)', [id.msgA, id.patientUserA])
     );
     const [row] = await rows<{ read_by_user_ids: string[] }>(
       admin,
       'SELECT read_by_user_ids FROM chat_messages WHERE id = $1',
       [id.msgA]
     );
-    expect(row.read_by_user_ids).toContain(id.doctor1);
+    expect(row.read_by_user_ids).toContain(id.patientUserA);
   });
 });
 
