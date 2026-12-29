@@ -534,56 +534,203 @@ describe('append-only history and ordering', () => {
   });
 });
 
-describe('characterization: current V6 policy scope (documents behavior, not an endorsement)', () => {
+describe('V20 (open item C): an assigned doctor may change only review + hospital-correction columns', () => {
   const ctx = { userId: undefined as unknown as string, role: 'doctor' as const, patientId: null };
-  it('an assigned doctor can UPDATE engagement_hospital_id and move a row among ASSIGNED patients, but not to an unassigned one', async () => {
-    const rowId = await seedRow(id.patientA, '2026-06-14', 'pending');
-    const doctor = { ...ctx, userId: id.doctor1 };
+  const doctor = () => ({ ...ctx, userId: id.doctor1 });
+  const GUARD = { code: '42501', constraint: 'follow_up_rows_doctor_update_guard' };
+  const ALL_COLS = `lab_values, drug_levels, patient_reported_doses, doctor_prescribed_doses,
+      weight_kg, notes, pp_date, patient_id, status, submitted_at, created_at, reviewed_at,
+      reviewed_by, engagement_hospital_id, engagement_hospital_name, corrected_by,
+      corrected_at, correction_reason`;
+  const snapshot = (rowId: string) =>
+    rows(admin, `SELECT ${ALL_COLS} FROM follow_up_rows WHERE id = $1`, [rowId]);
+  async function withHospital<T>(fn: (hosp: string) => Promise<T>): Promise<T> {
     const hosp = randomUUID();
     await admin.query(
       `INSERT INTO hospitals (id, hospital_code, hospital_name, hospital_type, created_by)
        VALUES ($1,$2,'DS Hospital','general','00000000-0000-0000-0000-000000000001')`,
-      [hosp, `DS-${run}`]
+      [hosp, `DS-${run}-${hosp.slice(0, 6)}`]
     );
     try {
-      await withRlsTransaction(app, doctor, (c) =>
-        c.query('UPDATE follow_up_rows SET engagement_hospital_id = $2 WHERE id = $1', [
-          rowId,
-          hosp,
-        ])
-      );
-      expect(
-        (
-          await rows<{ engagement_hospital_id: string }>(
-            admin,
-            'SELECT engagement_hospital_id FROM follow_up_rows WHERE id = $1',
-            [rowId]
-          )
-        )[0].engagement_hospital_id
-      ).toBe(hosp);
-      await withRlsTransaction(app, doctor, (c) =>
-        c.query('UPDATE follow_up_rows SET patient_id = $2 WHERE id = $1', [rowId, id.patientC])
-      );
-      expect(
-        (
-          await rows<{ patient_id: string }>(
-            admin,
-            'SELECT patient_id FROM follow_up_rows WHERE id = $1',
-            [rowId]
-          )
-        )[0].patient_id
-      ).toBe(id.patientC);
-      await expect(
-        withRlsTransaction(app, doctor, (c) =>
-          c.query('UPDATE follow_up_rows SET patient_id = $2 WHERE id = $1', [rowId, id.patientB])
-        )
-      ).rejects.toMatchObject({ code: '42501' });
+      return await fn(hosp);
     } finally {
-      await admin.query('DELETE FROM follow_up_rows WHERE id = $1', [rowId]);
+      await admin.query(
+        'UPDATE follow_up_rows SET engagement_hospital_id = $2 WHERE engagement_hospital_id = $1',
+        [hosp, VIRTUAL_HOSPITAL_ID]
+      );
       await admin.query('DELETE FROM hospitals WHERE id = $1', [hosp]);
     }
-  });
+  }
+  const asDoctor = (sql: string, params: unknown[]) =>
+    withRlsTransaction(app, doctor(), (c) => c.query(sql, params));
 
+  const spoofs: [string, string, unknown[]][] = [
+    ['lab_values', `lab_values = '{"hb":99}'::jsonb`, []],
+    ['drug_levels', `drug_levels = '{"tac_level":1}'::jsonb`, []],
+    ['patient_reported_doses', `patient_reported_doses = '{"pred":"99"}'::jsonb`, []],
+    ['weight_kg', 'weight_kg = 1', []],
+    ['notes', `notes = 'edited by doctor'`, []],
+    ['pp_date', `pp_date = '2020-01-01'`, []],
+    ['submitted_at', `submitted_at = now()`, []],
+    ['created_at', `created_at = now()`, []],
+    ['status back to draft', `status = 'draft'`, []],
+    [
+      'doctor_prescribed_doses without the transition',
+      `doctor_prescribed_doses = '{"pred":"1"}'::jsonb`,
+      [],
+    ],
+    ['reviewed_by without the transition', 'reviewed_by = $2', ['doctor1']],
+    ['reviewed_at without the transition', 'reviewed_at = now()', []],
+    ['status reviewed without reviewed_at/by', `status = 'reviewed'`, []],
+    [
+      'status reviewed, reviewed_by another user',
+      `status = 'reviewed', reviewed_at = now(), reviewed_by = $2`,
+      ['doctor2'],
+    ],
+    ['status reviewed, reviewed_by NULL', `status = 'reviewed', reviewed_at = now()`, []],
+    [
+      'correction audit forged without a hospital change',
+      `corrected_by = $2, corrected_at = now(), correction_reason = 'x'`,
+      ['doctor1'],
+    ],
+  ];
+  for (const [i, [name, set, who]] of spoofs.entries()) {
+    it(`rejects an UPDATE of ${name} (SQLSTATE 42501) and leaves the row unchanged`, async () => {
+      const rowId = await seedRow(
+        id.patientA,
+        `2030-01-${String(i + 1).padStart(2, '0')}`,
+        'pending'
+      );
+      try {
+        const before = await snapshot(rowId);
+        const params = who.length ? [rowId, id[who[0] as 'doctor1' | 'doctor2']] : [rowId];
+        await expect(
+          asDoctor(`UPDATE follow_up_rows SET ${set} WHERE id = $1`, params)
+        ).rejects.toMatchObject(GUARD);
+        expect(await snapshot(rowId)).toEqual(before);
+      } finally {
+        await admin.query('DELETE FROM follow_up_rows WHERE id = $1', [rowId]);
+      }
+    });
+  }
+  it('rejects moving a row to another patient, assigned (C) or not (B)', async () => {
+    const rowId = await seedRow(id.patientA, '2026-06-21', 'pending');
+    try {
+      for (const target of [id.patientC, id.patientB]) {
+        await expect(
+          asDoctor('UPDATE follow_up_rows SET patient_id = $2 WHERE id = $1', [rowId, target])
+        ).rejects.toMatchObject({ code: '42501' });
+      }
+      expect((await snapshot(rowId))[0]).toMatchObject({ patient_id: id.patientA });
+    } finally {
+      await admin.query('DELETE FROM follow_up_rows WHERE id = $1', [rowId]);
+    }
+  });
+  it('rejects a reviewed row being reviewed again, and a draft row being reviewed', async () => {
+    const done = await seedRow(id.patientA, '2026-06-22', 'reviewed');
+    const draft = await seedRow(id.patientA, '2026-06-23', 'draft');
+    try {
+      await expect(
+        asDoctor(
+          `UPDATE follow_up_rows SET doctor_prescribed_doses = '{"pred":"2"}'::jsonb, reviewed_at = now(), reviewed_by = $2 WHERE id = $1`,
+          [done, id.doctor1]
+        )
+      ).rejects.toMatchObject(GUARD);
+      await expect(
+        asDoctor(
+          `UPDATE follow_up_rows SET status = 'reviewed', reviewed_at = now(), reviewed_by = $2 WHERE id = $1`,
+          [draft, id.doctor1]
+        )
+      ).rejects.toMatchObject(GUARD);
+    } finally {
+      await admin.query('DELETE FROM follow_up_rows WHERE id = ANY($1)', [[done, draft]]);
+    }
+  });
+  it('allows the review columns pending -> reviewed as the session user', async () => {
+    const rowId = await seedRow(id.patientA, '2026-06-24', 'pending');
+    try {
+      await asDoctor(
+        `UPDATE follow_up_rows SET doctor_prescribed_doses = '{"pred":"4"}'::jsonb, status = 'reviewed',
+           reviewed_at = now(), reviewed_by = $2 WHERE id = $1`,
+        [rowId, id.doctor1]
+      );
+      expect((await snapshot(rowId))[0]).toMatchObject({
+        status: 'reviewed',
+        reviewed_by: id.doctor1,
+        doctor_prescribed_doses: { pred: '4' },
+      });
+    } finally {
+      await admin.query('DELETE FROM follow_up_rows WHERE id = $1', [rowId]);
+    }
+  });
+  it('a hospital change needs corrected_by = session user, corrected_at and a non-blank reason', async () => {
+    await withHospital(async (hosp) => {
+      const rowId = await seedRow(id.patientA, '2026-06-25', 'pending');
+      try {
+        const before = await snapshot(rowId);
+        const base = `UPDATE follow_up_rows SET engagement_hospital_id = $2, engagement_hospital_name = 'DS Hospital'`;
+        const bad: [string, string, unknown[]][] = [
+          ['no audit at all', base, [rowId, hosp]],
+          [
+            'name only changed, no audit',
+            `UPDATE follow_up_rows SET engagement_hospital_name = 'Renamed'`,
+            [rowId],
+          ],
+          [
+            'corrected_by another user',
+            `${base}, corrected_by = $3, corrected_at = now(), correction_reason = 'r'`,
+            [rowId, hosp, id.doctor2],
+          ],
+          [
+            'corrected_by NULL',
+            `${base}, corrected_at = now(), correction_reason = 'r'`,
+            [rowId, hosp],
+          ],
+          [
+            'no corrected_at',
+            `${base}, corrected_by = $3, correction_reason = 'r'`,
+            [rowId, hosp, id.doctor1],
+          ],
+          [
+            'no reason',
+            `${base}, corrected_by = $3, corrected_at = now()`,
+            [rowId, hosp, id.doctor1],
+          ],
+          [
+            'blank reason',
+            `${base}, corrected_by = $3, corrected_at = now(), correction_reason = '  '`,
+            [rowId, hosp, id.doctor1],
+          ],
+        ];
+        for (const [, sql, params] of bad) {
+          await expect(asDoctor(`${sql} WHERE id = $1`, params)).rejects.toMatchObject(GUARD);
+        }
+        expect(await snapshot(rowId)).toEqual(before);
+        await asDoctor(
+          `${base}, corrected_by = $3, corrected_at = now(), correction_reason = 'wrong hospital' WHERE id = $1`,
+          [rowId, hosp, id.doctor1]
+        );
+        expect((await snapshot(rowId))[0]).toMatchObject({
+          engagement_hospital_id: hosp,
+          corrected_by: id.doctor1,
+          correction_reason: 'wrong hospital',
+        });
+      } finally {
+        await admin.query('DELETE FROM follow_up_rows WHERE id = $1', [rowId]);
+      }
+    });
+  });
+  it('is scoped to doctors: an admin session can still edit any column', async () => {
+    const rowId = await seedRow(id.patientA, '2026-06-26', 'pending');
+    try {
+      await withRlsTransaction(app, { userId: id.adminUser, role: 'admin', patientId: null }, (c) =>
+        c.query(`UPDATE follow_up_rows SET notes = 'admin edit' WHERE id = $1`, [rowId])
+      );
+      expect((await snapshot(rowId))[0]).toMatchObject({ notes: 'admin edit' });
+    } finally {
+      await admin.query('DELETE FROM follow_up_rows WHERE id = $1', [rowId]);
+    }
+  });
   it('the review path itself changes only the four review columns', async () => {
     const rowId = await seedRow(id.patientA, '2026-06-15', 'pending');
     const cols = `lab_values, drug_levels, patient_reported_doses, weight_kg, notes, pp_date,

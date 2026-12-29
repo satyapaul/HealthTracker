@@ -4,6 +4,7 @@
  * own rows) and the append-only nature of dose_changes / doctor_responses, so
  * unit tests can assert gating + immutability without a database.
  */
+import { DbPermissionError } from '@postopcare/common';
 import type { DoseDeps } from '../deps';
 import type { Clock } from '../ports/clock';
 import type { IdGenerator } from '../ports/ids';
@@ -130,10 +131,16 @@ export class FakeDb implements DbPort, DoseRepository {
     reviewedAt: string
   ): Promise<void> {
     const row = this.rows.get(id);
-    if (row) {
-      row.status = 'reviewed';
-      row.doctorPrescribedDoses = { ...doctorPrescribedDoses };
+    // Real SQL: WHERE status = 'pending' (rowCount != 1 -> fixed-message error), and the
+    // V20 doctor guard requires reviewed_by to be the session user.
+    if (!row || !this.canSeeRow(row) || row.status !== 'pending') {
+      throw new Error('Follow-up row could not be marked reviewed');
     }
+    if (this.ctx?.role === 'doctor' && reviewedBy !== this.ctx.userId) {
+      throw new DbPermissionError('follow_up_rows_doctor_update_guard');
+    }
+    row.status = 'reviewed';
+    row.doctorPrescribedDoses = { ...doctorPrescribedDoses };
     this.reviewedUpdates.push({ id, doses: doctorPrescribedDoses, reviewedBy, reviewedAt });
   }
 

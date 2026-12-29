@@ -91,6 +91,66 @@ export function assertPatientUpdateAllowed(
     throw new DbPermissionError('follow_up_rows_patient_update_guard');
   }
 }
+/** A row plus the hospital-correction audit columns the port type does not expose. */
+export type FakeRow = FollowupRowRecord & {
+  correctedBy?: string | null;
+  correctedAt?: string | null;
+  correctionReason?: string | null;
+};
+/**
+ * Models the V20 trigger follow_up_rows_doctor_update_guard for doctor sessions: a doctor
+ * may change only (1) the review columns, together, in pending -> reviewed with
+ * reviewed_at set and reviewed_by = the session user, and (2) the engagement hospital,
+ * which then requires corrected_by = the session user, a new corrected_at and a non-blank
+ * correction_reason. Everything else is immutable. Violations throw DbPermissionError
+ * (what the pg adapter raises for SQLSTATE 42501).
+ */
+export function assertDoctorUpdateAllowed(
+  role: string | undefined,
+  userId: string | undefined,
+  before: FakeRow,
+  after: FakeRow
+): void {
+  if (role !== 'doctor') return;
+  const json = (v: unknown) => JSON.stringify(v ?? null);
+  const nul = (v: unknown) => v ?? null;
+  const review = before.status === 'pending' && after.status === 'reviewed';
+  const hospital =
+    after.engagementHospitalId !== before.engagementHospitalId ||
+    after.engagementHospitalName !== before.engagementHospitalName;
+  const reviewChanged =
+    after.status !== before.status ||
+    json(after.doctorPrescribedDoses) !== json(before.doctorPrescribedDoses) ||
+    nul(after.reviewedAt) !== nul(before.reviewedAt) ||
+    nul(after.reviewedBy) !== nul(before.reviewedBy);
+  const corrChanged =
+    nul(after.correctedBy) !== nul(before.correctedBy) ||
+    nul(after.correctedAt) !== nul(before.correctedAt) ||
+    nul(after.correctionReason) !== nul(before.correctionReason);
+  if (
+    after.id !== before.id ||
+    after.patientId !== before.patientId ||
+    after.ppDate !== before.ppDate ||
+    json(after.labValues) !== json(before.labValues) ||
+    json(after.drugLevels) !== json(before.drugLevels) ||
+    json(after.patientReportedDoses) !== json(before.patientReportedDoses) ||
+    nul(after.weightKg) !== nul(before.weightKg) ||
+    nul(after.notes) !== nul(before.notes) ||
+    nul(after.submittedAt) !== nul(before.submittedAt) ||
+    after.createdAt !== before.createdAt ||
+    (reviewChanged && !review) ||
+    (review && (nul(after.reviewedAt) === null || nul(after.reviewedBy) !== nul(userId))) ||
+    (corrChanged && !hospital) ||
+    (hospital &&
+      (nul(after.correctedBy) !== nul(userId) ||
+        nul(after.correctedAt) === null ||
+        nul(after.correctedAt) === nul(before.correctedAt) ||
+        !after.correctionReason ||
+        after.correctionReason.trim() === ''))
+  ) {
+    throw new DbPermissionError('follow_up_rows_doctor_update_guard');
+  }
+}
 /**
  * In-memory follow-up repository enforcing V5 RLS semantics against the last-set
  * session context:
@@ -202,15 +262,16 @@ export class FakeDb implements DbPort, FollowupRepository, AttachmentRepository 
   /**
    * Test helper: a raw UPDATE of arbitrary columns as the current session (what a
    * crafted SQL statement would do, bypassing the service). Applies the same RLS
-   * visibility + V19 guard as the real database.
+   * visibility + V19 + V20 guards as the real database.
    */
-  async rawUpdate(id: string, patch: Partial<FollowupRowRecord>): Promise<boolean> {
+  async rawUpdate(id: string, patch: Partial<FakeRow>): Promise<boolean> {
     const row = this.rows.get(id);
     if (!row || !this.canSee(row)) return false;
     const role = this.ctx?.role;
     if ((role === 'patient' || role === 'caregiver') && row.status !== 'draft') return false;
-    const updated = { ...row, ...patch } as FollowupRowRecord;
+    const updated = { ...row, ...patch } as FakeRow;
     assertPatientUpdateAllowed(role, row, updated);
+    assertDoctorUpdateAllowed(role, this.ctx?.userId, row, updated);
     this.rows.set(id, updated);
     return true;
   }

@@ -334,3 +334,21 @@ describe('DB constraint error mapping on review', () => {
     expect(res.body).not.toContain('secret-detail');
   });
 });
+describe('V20: the review update is the only doctor write the guard allows (fake models it)', () => {
+  it('markReviewed as the session doctor succeeds on a pending row', async () => {
+    const b = makeBundle();
+    seedPendingRow(b);
+    await b.db.setSessionContext({ userId: 'd1', role: 'doctor', patientId: null });
+    await b.db.markReviewed(ROW, { neoral_tac: '3/2' }, 'd1', '2026-06-10T10:00:00.000Z');
+    expect(b.db.rows.get(ROW)!.status).toBe('reviewed');
+  });
+  it('markReviewed with reviewed_by of another user is refused and changes nothing', async () => {
+    const b = makeBundle();
+    seedPendingRow(b);
+    await b.db.setSessionContext({ userId: 'd1', role: 'doctor', patientId: null });
+    await expect(
+      b.db.markReviewed(ROW, { neoral_tac: '3/2' }, 'someone-else', '2026-06-10T10:00:00.000Z')
+    ).rejects.toThrow();
+    expect(b.db.rows.get(ROW)!.status).toBe('pending');
+  });
+});

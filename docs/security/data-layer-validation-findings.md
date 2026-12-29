@@ -156,9 +156,8 @@ open and unchanged:
    **Resolved in the fourth pass (V18), see "Resolved (fourth pass)" below.**
 2. ~~`fur_patient_update` WITH CHECK does not require `status = 'draft'`.~~
    **Resolved in the fourth pass (V19), see "Resolved (fourth pass)" below.**
-3. **`fur_doctor_update` covers every column.** An assigned doctor can edit lab
-   values, the engagement hospital and `patient_id` outside the review path,
-   with no audit trail.
+3. ~~`fur_doctor_update` covers every column.~~
+   **Resolved in the fourth pass (V20), see "Resolved (fourth pass)" below.**
 4. **`fur_doctor_select` shows DRAFT rows** to the assigned doctor.
 5. **An assigned non-primary doctor gets Virtual only** from the hospital picker.
 
@@ -275,6 +274,66 @@ New findings and open points (not changed here):
   attachment services do not map it (still a 500, as the raw error was before).
 - A superuser/ops session with no patient/caregiver role context is not
   restricted by this trigger (it is only for patient/caregiver sessions).
+
+### Item C: an assigned doctor could change every column of a follow-up row (V20)
+
+**Chosen:** an assigned doctor may change only (1) the review columns and (2) the
+hospital-correction columns. The database rejects everything else.
+
+- **DB (V20, `follow_up_rows_doctor_update_guard`):** a `BEFORE UPDATE` row trigger,
+  active only for `app_current_role() = 'doctor'`. Immutable: `id`, `patient_id`,
+  `pp_date`, `lab_values`, `drug_levels`, `patient_reported_doses`, `weight_kg`,
+  `notes`, `submitted_at`, `created_at`. The review columns
+  (`doctor_prescribed_doses`, `status`, `reviewed_at`, `reviewed_by`) may change
+  only in the transition `pending -> reviewed`, which requires `reviewed_at` set
+  and `reviewed_by` = the session user. The correction columns (`engagement_hospital_id`,
+  `engagement_hospital_name`, `corrected_by`, `corrected_at`, `correction_reason`)
+  change only together with a hospital change, which requires `corrected_by` = the
+  session user, a `corrected_at` different from the old one, and a non-blank
+  `correction_reason`. A hospital change without these, or `corrected_*` written
+  without a hospital change, is refused. Error: SQLSTATE `42501`, fixed
+  value-free message, constraint `follow_up_rows_doctor_update_guard`. SECURITY
+  INVOKER, `search_path` pinned, no grants. `fur_doctor_update` (row scope) is
+  unchanged. A trigger is required because RLS WITH CHECK cannot see OLD.
+- **API:** unchanged. The dose review path (`markReviewed`: doses, `status =
+'reviewed'`, `reviewed_at`, `reviewed_by` = principal) already conforms and is
+  tested end to end. No API path writes the hospital-correction columns today.
+- **Tests:** unit (`doctor-update-guard.test.ts`, 27: 22 spoof cases, allowed review,
+  allowed correction on a reviewed row, double review, unassigned doctor, admin
+  unrestricted; plus 2 dose-fake tests) and 19 integration tests as raw
+  `postopcare_app` doctor UPDATEs (16 column spoofs, moves to another patient both
+  assigned and unassigned, review of a reviewed or draft row, allowed review,
+  seven correction-audit negatives plus the allowed correction, admin unrestricted).
+- **Old behavior asserted by a test and changed:** the characterization test in
+  `dose.integration.test.ts` ("an assigned doctor can UPDATE engagement_hospital_id
+  and move a row among ASSIGNED patients") documented the V6 hole. It was replaced
+  by the V20 tests above. The sibling test ("the review path itself changes only
+  the four review columns") is kept unchanged.
+- **Mutation check:** trigger disabled: 19 integration tests fail. Fake guard made a
+  no-op: 23 unit tests fail. Both restored afterwards.
+  New findings and open points (not changed here):
+- **Review columns are one-shot.** A doctor cannot amend `doctor_prescribed_doses`
+  on an already reviewed row, nor change them on a pending row without reviewing.
+  This is my reading of "pending -> reviewed only"; a later "amend prescription"
+  feature would need its own, audited path.
+- **Correction columns are writable only with a hospital change.** The doctor cannot
+  edit the reason or timestamp of an earlier correction. `corrected_at` must differ
+  from the previous value (two corrections in one transaction share `now()` and
+  the second would be refused).
+- **Corrections apply to draft rows too.** The doctor guard does not restrict by
+  status for the hospital change; whether a doctor should see or touch DRAFT rows
+  at all is open item 4.
+- **Fake vs. real:** the fake throws `DbPermissionError` directly; the real path
+  raises pg 42501. The fake models the correction columns through a test-only
+  `FakeRow` type, since `FollowupRowRecord` does not expose `corrected_*`. The dose
+  fake's `markReviewed` now also requires a pending row and `reviewed_by` = the
+  session user, as the SQL plus trigger do. Neither fake models the FK to
+  `hospitals`.
+- **Existing paths:** none broken. If the dose service ever hit the guard it would
+  surface as a 500 (the dose adapter does not map 42501); this cannot happen on the
+  current review path.
+- Superuser/ops sessions with no doctor role context are not restricted by this
+  trigger.
 
 ## Patient + follow-up repositories on real PostgreSQL (second pass)
 
@@ -490,6 +549,13 @@ the file was restored byte-identical.
   and 403 mapping in the follow-up service. Please confirm: draft -> pending is the
   only allowed transition, the immutable column list, `submitted_at` required on
   submit, and the open point on patient INSERT.
+
+- **Item C, fourth pass (V20, follow_up_rows doctor update guard):** new trigger
+  `trg_follow_up_rows_doctor_guard`. Please confirm: the review columns are
+  one-shot (pending -> reviewed only), `reviewed_by` and `corrected_by` must equal
+  the session user, correction needs a non-blank reason and a fresh `corrected_at`,
+  corrections are allowed on any status, and `corrected_*` cannot be written
+  without a hospital change.
 
 ## Not done / out of scope
 
