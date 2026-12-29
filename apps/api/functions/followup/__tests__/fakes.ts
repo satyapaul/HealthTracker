@@ -91,6 +91,37 @@ export function assertPatientUpdateAllowed(
     throw new DbPermissionError('follow_up_rows_patient_update_guard');
   }
 }
+/**
+ * Models the V23 policy fur_patient_insert WITH CHECK for patient/caregiver sessions:
+ * the row must belong to the caller's own patient, be a draft, and carry no
+ * doctor-owned or submit values. Violations throw DbPermissionError (what the pg
+ * adapter raises for the SQLSTATE 42501 that RLS reports).
+ */
+export function assertPatientInsertAllowed(
+  ctx: SessionContext | null,
+  row: FollowupRowRecord & {
+    correctedBy?: string | null;
+    correctedAt?: string | null;
+    correctionReason?: string | null;
+  }
+): void {
+  if (ctx?.role !== 'patient' && ctx?.role !== 'caregiver') return;
+  if (
+    !ctx.patientId ||
+    row.patientId !== ctx.patientId ||
+    row.status !== 'draft' ||
+    (row.doctorPrescribedDoses ?? null) !== null ||
+    (row.reviewedAt ?? null) !== null ||
+    (row.reviewedBy ?? null) !== null ||
+    (row.correctedBy ?? null) !== null ||
+    (row.correctedAt ?? null) !== null ||
+    (row.correctionReason ?? null) !== null ||
+    (row.submittedAt ?? null) !== null
+  ) {
+    throw new DbPermissionError('follow_up_rows');
+  }
+}
+
 /** A row plus the hospital-correction audit columns the port type does not expose. */
 export type FakeRow = FollowupRowRecord & {
   correctedBy?: string | null;
@@ -204,9 +235,11 @@ export class FakeDb implements DbPort, FollowupRepository, AttachmentRepository 
     return false;
   }
 
+  /** Test helper: columns a crafted INSERT would add on top of the API's draft values. */
+  public forgeNextInsert: Partial<FakeRow> | null = null;
   async createRow(input: NewFollowupRowInput): Promise<FollowupRowRecord> {
     const now = this.clock.now().toISOString();
-    const record: FollowupRowRecord = {
+    const record: FakeRow = {
       id: input.id,
       patientId: input.patientId,
       ppDate: input.ppDate,
@@ -224,7 +257,10 @@ export class FakeDb implements DbPort, FollowupRepository, AttachmentRepository 
       reviewedBy: null,
       createdAt: now,
       updatedAt: now,
+      ...(this.forgeNextInsert ?? {}),
     };
+    this.forgeNextInsert = null;
+    assertPatientInsertAllowed(this.ctx, record);
     this.rows.set(record.id, record);
     return { ...record };
   }

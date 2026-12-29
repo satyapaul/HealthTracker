@@ -877,3 +877,276 @@ describe('V19: patient/caregiver may edit a draft and submit only', () => {
     expect(snap.reviewed_by).toBeNull();
   });
 });
+/** Raw statement as `postopcare_app` with a chosen RLS context, always rolled back. */
+async function rawAs(
+  role: string,
+  userId: string,
+  patientId: string,
+  sql: string,
+  params: unknown[] = []
+): Promise<{ code?: string; rowCount?: number }> {
+  const c = await app.connect();
+  try {
+    await c.query('BEGIN');
+    await c.query(
+      `SELECT set_config('app.current_user_id',$1,true),
+              set_config('app.current_role',$2,true),
+              set_config('app.current_patient_id',$3,true)`,
+      [userId, role, patientId]
+    );
+    try {
+      const r = await c.query(sql, params);
+      return { rowCount: r.rowCount ?? 0 };
+    } catch (e) {
+      return { code: (e as { code?: string }).code };
+    } finally {
+      await c.query('ROLLBACK');
+    }
+  } finally {
+    c.release();
+  }
+}
+describe('V23: patient/caregiver may INSERT only a clean draft follow-up row', () => {
+  let n = 0;
+  const date = () =>
+    `2029-${String(1 + Math.floor(n / 28)).padStart(2, '0')}-${String(1 + (n++ % 28)).padStart(2, '0')}`;
+  const INSERT = (extraCols: string, extraVals: string) =>
+    `INSERT INTO follow_up_rows (id, patient_id, pp_date, engagement_hospital_id, engagement_hospital_name${extraCols})
+     VALUES (gen_random_uuid(), $1, $2::date, '${VIRTUAL_HOSPITAL_ID}', 'Virtual'${extraVals})`;
+  const forgeries: [string, string, string, string?][] = [
+    ['status reviewed', ', status', ", 'reviewed'"],
+    ['status pending', ', status', ", 'pending'"],
+    ['status reviewed with submitted_at', ', status, submitted_at', ", 'reviewed', now()"],
+    ['submitted_at on a draft', ', submitted_at', ', now()'],
+    ['doctor_prescribed_doses', ', doctor_prescribed_doses', `, '{"neoral_tac":"9/9"}'::jsonb`],
+    ['reviewed_at', ', reviewed_at', ', now()'],
+    ['reviewed_by', ', reviewed_by', `, '${id.doctor1}'::uuid`],
+    ['corrected_by', ', corrected_by', `, '${id.doctor1}'::uuid`],
+    ['corrected_at', ', corrected_at', ', now()'],
+    ['correction_reason', ', correction_reason', ", 'x'"],
+  ];
+  for (const role of ['patient', 'caregiver']) {
+    for (const [name, cols, vals] of forgeries) {
+      it(`${role}: raw INSERT with ${name} is rejected by RLS (42501)`, async () => {
+        const r = await rawAs(role, id.patientUserA, id.patientA, INSERT(cols, vals), [
+          id.patientA,
+          date(),
+        ]);
+        expect(r.code).toBe('42501');
+      });
+    }
+    it(`${role}: raw INSERT for another patient's id is rejected (42501)`, async () => {
+      const r = await rawAs(role, id.patientUserA, id.patientA, INSERT('', ''), [
+        id.patientB,
+        date(),
+      ]);
+      expect(r.code).toBe('42501');
+    });
+    it(`${role}: a clean raw draft INSERT for the own patient is allowed`, async () => {
+      const r = await rawAs(role, id.patientUserA, id.patientA, INSERT(', status', ", 'draft'"), [
+        id.patientA,
+        date(),
+      ]);
+      expect(r.rowCount).toBe(1);
+    });
+  }
+  it('a doctor session still cannot insert, and admin is unchanged', async () => {
+    expect(
+      (await rawAs('doctor', id.doctor1, '', INSERT('', ''), [id.patientA, date()])).code
+    ).toBe('42501');
+    expect(
+      (
+        await rawAs(
+          'admin',
+          id.adminUser,
+          '',
+          INSERT(', status, reviewed_by', ", 'reviewed', $3"),
+          [id.patientA, date(), id.doctor1]
+        )
+      ).rowCount
+    ).toBe(1);
+  });
+  it('the API create still works (201 draft, doctor columns NULL) and stores no forged values', async () => {
+    const r = await call('POST', '/followup/rows', as.patientA(), {
+      ...fullBody('2029-12-30'),
+      status: 'reviewed',
+      doctorPrescribedDoses: { neoral_tac: '9/9' },
+      reviewedBy: id.doctor1,
+    });
+    expect(r.status).toBe(201);
+    const [row] = await rows<Record<string, unknown>>(
+      admin,
+      `SELECT status, doctor_prescribed_doses, reviewed_at, reviewed_by, submitted_at
+         FROM follow_up_rows WHERE id = $1`,
+      [r.json.data.id]
+    );
+    expect(row).toEqual({
+      status: 'draft',
+      doctor_prescribed_doses: null,
+      reviewed_at: null,
+      reviewed_by: null,
+      submitted_at: null,
+    });
+  });
+  it('a forged insert through the real pg adapter surfaces as DbPermissionError (-> 403), never a raw error', async () => {
+    const port = makePgFollowupDbPort(app);
+    const forged = port.transaction(async (repo) => {
+      await repo.setSessionContext({
+        userId: id.patientUserA,
+        role: 'patient',
+        patientId: id.patientA,
+      });
+      // Another patient's id: the only forgery expressible through the typed input.
+      return repo.createRow({
+        id: randomUUID(),
+        patientId: id.patientB,
+        ppDate: '2029-11-11',
+        labValues: {},
+        drugLevels: {},
+        patientReportedDoses: {},
+        weightKg: null,
+        notes: null,
+        engagementHospitalId: VIRTUAL_HOSPITAL_ID,
+        engagementHospitalName: 'Virtual',
+      });
+    });
+    await expect(forged).rejects.toMatchObject({ name: 'DbPermissionError' });
+  });
+});
+/**
+ * AUDIT (fifth pass) — CHARACTERIZATION, not a fix. Each test pins the CURRENT
+ * behavior of an INSERT path other than follow_up_rows. Tests that assert a gap
+ * ("allowed today") are listed as open points in
+ * docs/security/data-layer-validation-findings.md; if a later migration closes a
+ * gap, flip the expectation. All statements are rolled back.
+ */
+describe('audit: other INSERT paths reachable from a patient/caregiver session', () => {
+  const asPatientA = (sql: string, params: unknown[] = []) =>
+    rawAs('patient', id.patientUserA, id.patientA, sql, params);
+  let threadB: string;
+  beforeAll(async () => {
+    threadB = randomUUID();
+    await admin.query(
+      `INSERT INTO chat_threads (id, patient_id, thread_type) VALUES ($1,$2,'patient_care_team')`,
+      [threadB, id.patientB]
+    );
+  });
+  it("GAP: a patient can inject a system card into ANOTHER patient's thread (cm_system_insert has no role/thread check)", async () => {
+    const r = await asPatientA(
+      `INSERT INTO chat_messages (thread_id, sender_user_id, sender_role, body)
+       VALUES ($1, NULL, 'system', 'forged card')`,
+      [threadB]
+    );
+    expect(r.rowCount).toBe(1);
+  });
+  it('GAP: a patient can post as sender_role doctor in their own thread (cm_patient_insert does not pin sender_role)', async () => {
+    const own = randomUUID();
+    await admin.query(
+      `INSERT INTO chat_threads (id, patient_id, thread_type) VALUES ($1,$2,'patient_care_team')`,
+      [own, id.patientA]
+    );
+    const r = await asPatientA(
+      `INSERT INTO chat_messages (thread_id, sender_user_id, sender_role, body, urgency_flag, is_released)
+       VALUES ($1, $2, 'doctor', 'x', 'symptom_concern', FALSE)`,
+      [own, id.patientUserA]
+    );
+    expect(r.rowCount).toBe(1);
+  });
+  it("denied: a patient cannot post as another user, or into another patient's thread as themselves", async () => {
+    const own = (
+      await rows<{ id: string }>(admin, `SELECT id FROM chat_threads WHERE patient_id = $1`, [
+        id.patientA,
+      ])
+    )[0].id;
+    expect(
+      (
+        await asPatientA(
+          `INSERT INTO chat_messages (thread_id, sender_user_id, sender_role, body)
+           VALUES ($1, $2, 'patient', 'x')`,
+          [own, id.patientUserB]
+        )
+      ).code
+    ).toBe('42501');
+    expect(
+      (
+        await asPatientA(
+          `INSERT INTO chat_messages (thread_id, sender_user_id, sender_role, body)
+           VALUES ($1, $2, 'patient', 'x')`,
+          [threadB, id.patientUserA]
+        )
+      ).code
+    ).toBe('42501');
+  });
+  it('denied: a patient cannot create a doctor_internal_consult thread or a thread for another patient', async () => {
+    expect(
+      (
+        await asPatientA(
+          `INSERT INTO chat_threads (patient_id, thread_type) VALUES ($1,'doctor_internal_consult')`,
+          [id.patientA]
+        )
+      ).code
+    ).toBe('42501');
+    expect(
+      (
+        await asPatientA(
+          `INSERT INTO chat_threads (patient_id, thread_type) VALUES ($1,'patient_care_team')`,
+          [id.patientN]
+        )
+      ).code
+    ).toBe('42501');
+  });
+  it('GAP: a patient can create a notification for ANY user (notifications_insert is WITH CHECK (true))', async () => {
+    const r = await asPatientA(
+      `INSERT INTO notifications (user_id, event_type, payload) VALUES ($1,'DOCTOR_RESPONDED','{}'::jsonb)`,
+      [id.doctor1]
+    );
+    expect(r.rowCount).toBe(1);
+  });
+  it('denied: a patient cannot insert milestones or reminder_schedules', async () => {
+    expect(
+      (
+        await asPatientA(
+          `INSERT INTO milestones (patient_id, type, title, due_date, source)
+           VALUES ($1,'follow_up','x','2030-01-01','doctor')`,
+          [id.patientA]
+        )
+      ).code
+    ).toBe('42501');
+    const ms = randomUUID();
+    await admin.query(
+      `INSERT INTO milestones (id, patient_id, type, title, due_date, source)
+       VALUES ($1,$2,'follow_up','audit','2030-01-01','system')`,
+      [ms, id.patientA]
+    );
+    expect(
+      (
+        await asPatientA(
+          `INSERT INTO reminder_schedules (milestone_id, reminder_type, offset_days, scheduled_at)
+           VALUES ($1,'advance',-1, now())`,
+          [ms]
+        )
+      ).code
+    ).toBe('42501');
+  });
+  it('attachments: scan_status is forced to pending (V16) but uploaded_by and the target row state are not constrained', async () => {
+    const draft = await seedRow(id.patientA, '2029-10-10', 'draft');
+    const insertAtt = (scan: string, uploadedBy: string) =>
+      asPatientA(
+        `INSERT INTO attachments (follow_up_row_id, object_key, original_filename, mime_type, scan_status, uploaded_by)
+         VALUES ($1,'k/'||gen_random_uuid(),'a.pdf','application/pdf',$2,$3)`,
+        [draft, scan, uploadedBy]
+      );
+    expect((await insertAtt('clean', id.patientUserA)).code).toBe('42501');
+    expect((await insertAtt('pending', id.patientUserA)).rowCount).toBe(1);
+    // GAP: uploaded_by may name another user.
+    expect((await insertAtt('pending', id.doctor1)).rowCount).toBe(1);
+    // GAP: an attachment may be added to the patient's own already-submitted row.
+    const pending = await seedRow(id.patientA, '2029-10-11', 'pending');
+    const r = await asPatientA(
+      `INSERT INTO attachments (follow_up_row_id, object_key, original_filename, mime_type, uploaded_by)
+       VALUES ($1,'k/'||gen_random_uuid(),'a.pdf','application/pdf',$2)`,
+      [pending, id.patientUserA]
+    );
+    expect(r.rowCount).toBe(1);
+  });
+});

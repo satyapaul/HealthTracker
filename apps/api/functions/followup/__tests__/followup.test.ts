@@ -628,3 +628,47 @@ describe('V19: patient may edit a draft and submit only (fake models the trigger
     expect(sub.body).not.toContain('follow_up_rows_patient_update_guard');
   });
 });
+
+describe('V23: patient/caregiver may INSERT only a clean draft (fake models the policy)', () => {
+  const forgeries: [string, Record<string, unknown>][] = [
+    ['status reviewed', { status: 'reviewed' }],
+    ['status pending', { status: 'pending' }],
+    ['doctor_prescribed_doses', { doctorPrescribedDoses: { neoral_tac: '9/9' } }],
+    ['reviewed_at', { reviewedAt: '2026-01-01T00:00:00.000Z' }],
+    ['reviewed_by', { reviewedBy: 'doc-1' }],
+    ['corrected_by', { correctedBy: 'doc-1' }],
+    ['corrected_at', { correctedAt: '2026-01-01T00:00:00.000Z' }],
+    ['correction_reason', { correctionReason: 'x' }],
+    ['submitted_at', { submittedAt: '2026-01-01T00:00:00.000Z' }],
+    ["another patient's id", { patientId: 'p2' }],
+  ];
+  for (const [name, patch] of forgeries) {
+    it(`a forged insert with ${name} is a clean 403 and nothing is stored`, async () => {
+      const b = makeBundle();
+      b.db.forgeNextInsert = patch;
+      const res = await route(
+        b.deps,
+        req({
+          method: 'POST',
+          path: '/followup/rows',
+          principal: patient('p1'),
+          body: fullRowBody(),
+        })
+      );
+      expect(res.statusCode).toBe(403);
+      expect(JSON.parse(res.body).error.code).toBe('FORBIDDEN');
+      expect(b.db.rows.size).toBe(0);
+    });
+  }
+  it('a normal draft create still succeeds (201, draft, no doctor values)', async () => {
+    const b = makeBundle();
+    const res = await route(
+      b.deps,
+      req({ method: 'POST', path: '/followup/rows', principal: patient('p1'), body: fullRowBody() })
+    );
+    expect(res.statusCode).toBe(201);
+    const row = b.db.rows.get('row-uuid-1')!;
+    expect(row.status).toBe('draft');
+    expect(row.doctorPrescribedDoses).toBeNull();
+  });
+});

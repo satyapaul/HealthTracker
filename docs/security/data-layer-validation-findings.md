@@ -261,6 +261,7 @@ New findings and open points (not changed here):
   with `doctor_prescribed_doses` / `reviewed_*` set (the API never does). V19 only
   guards UPDATE. Decision needed: extend the guard to INSERT (status must be
   `draft`, doctor columns NULL).
+  **Resolved in the fifth pass (V23), see "Resolved (fifth pass, gap 1)" below.**
 - **Pending rows are fully frozen for patients** (as in V5); V19 does not add a
   withdraw (`pending -> draft`) path.
 - **Admin and doctor sessions are unchanged.** `fur_doctor_update` (open item C)
@@ -617,6 +618,10 @@ the file was restored byte-identical.
   that `auth_create_identity` / `auth_find_*` / `auth_otp_find` remain callable
   with arbitrary ids pre-login (residual risk above), and that the owner policy
   is acceptable for the real Aurora owner role.
+- **Gap 1, fifth pass (V23, patient INSERT guard):** `fur_patient_insert` WITH CHECK
+  tightened (draft only, doctor/review/submit columns NULL). **Needs human
+  sign-off (authorization/RLS).** Also please triage the five new open points in
+  "Audit of other INSERT paths".
 - **Summary of design choices made on the user's behalf:** **item 3** (V17 safer
   design) and **item 5** (strict default plus auth-only named opt-in). Items 1
   (reject mismatched reader, admins get no read receipts), 2 (revokes and
@@ -652,6 +657,61 @@ the file was restored byte-identical.
   every assigned doctor (not only co-managing) may see the primary doctor's active
   affiliations including role text, and that this depends on V18 keeping
   `primary_doctor_id` admin-only.
+
+## Resolved (fifth pass, gap 1): patient INSERT of follow_up_rows (V23)
+
+**Requires human sign-off (authorization/RLS).** Decision made on the user's behalf.
+
+- `fur_patient_insert` WITH CHECK now also requires `status = 'draft'` and
+  `doctor_prescribed_doses`, `reviewed_at`, `reviewed_by`, `corrected_by`,
+  `corrected_at`, `correction_reason`, `submitted_at` all NULL (plus the existing
+  role and own-`patient_id` checks). An INSERT has no OLD row, so a policy
+  suffices; no trigger. Violations are SQLSTATE 42501, which `guarded` maps to
+  `DbPermissionError` and the service to 403. Doctors still cannot insert; admin is
+  unchanged. Submit still goes through the V19 draft -> pending UPDATE.
+- Tests: integration (raw INSERT forgeries for patient and caregiver rejected,
+  clean draft allowed, doctor denied, admin unchanged, API create stores a clean
+  draft even with forged body fields, adapter forged insert -> `DbPermissionError`);
+  unit (fake models the policy; 10 forgeries -> 403, normal create -> 201).
+- Mutation check: policy reverted to the V5 form: 20 integration tests fail;
+  fake guard made a no-op: 10 unit tests fail. Both restored.
+
+### Audit of other INSERT paths (fifth pass; recorded, NOT fixed)
+
+Verified by real tests (characterization in `followup.integration.test.ts`, "audit")
+and by reading policies/grants. New open points, each needing a decision and sign-off:
+
+1. **`chat_messages` system-card injection (cm_system_insert, V12).** The policy has
+   no role or thread check, so any session, including a patient, can insert
+   `sender_role='system'`, `sender_user_id NULL` into ANY thread (tested: a patient
+   injected a card into another patient's thread). Recommended fix: restrict
+   `cm_system_insert` to a trusted path (a SECURITY DEFINER `chat_post_system_card()`
+   function, or a dedicated DB role), and drop the direct INSERT policy.
+2. **`chat_messages` sender_role / flags (cm_patient_insert, V11).** Not pinned: a
+   patient can post as `sender_role='doctor'`, and can set `urgency_flag` and
+   `is_released=FALSE` (tested). Recommended: WITH CHECK `sender_role` equals the
+   session role and `is_released = TRUE` (urgency is patient-chosen by design).
+   `cm_doctor_insert` has the same sender_role gap for doctors (read, not tested).
+3. **`notifications_insert` WITH CHECK (true) (V9).** Any session can create a
+   notification for any user (tested: a patient notified a doctor). Recommended:
+   route inserts through a trusted dispatcher role/function; at least restrict to
+   `user_id = app_current_user_id()` or admin/system.
+4. **`attachments` (att_patient_insert, V7).** `scan_status` is forced to `pending`
+   (V16, tested), but `uploaded_by` is not pinned to the caller and attachments may
+   be added to the patient's own already submitted or reviewed row (tested).
+   Recommended: require `uploaded_by = app_current_user_id()` and parent row
+   `status = 'draft'` if post-submit uploads are not intended.
+5. **`chat_attachments` (catt_insert, V11).** WITH CHECK is only
+   `message_id IN (SELECT id FROM chat_messages)`, with no ownership or role check,
+   so any session that can see a message could attach to it (read from the policy,
+   not tested). Recommended: require the parent message's `sender_user_id` to be the
+   caller. V16 already forces `scan_status = 'pending'`.
+
+- Checked and OK (tested): `chat_threads` (a patient cannot create
+  `doctor_internal_consult` or a thread for another patient: no
+  `ct_*` insert policy other than `ct_patient_insert`, which pins `thread_type` and
+  `patient_id`); `milestones` and `reminder_schedules` (INSERT only for assigned
+  doctors/admin; a patient is denied with 42501).
 
 ## Not done / out of scope
 
