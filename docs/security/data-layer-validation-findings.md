@@ -5,7 +5,7 @@ against a **real PostgreSQL 16 + Redis** (docker-compose, local). Until now
 everything was verified only against in-memory fakes. Reproduce with:
 
 ```sh
-npm run db:up && npm run db:migrate   # Postgres 16 + Redis, apply V1–V14
+npm run db:up && npm run db:migrate   # Postgres 16 + Redis, apply V1–V17
 npm run test:integration              # 87 tests: RLS invariants, auth, patient, follow-up
 ```
 
@@ -15,7 +15,7 @@ shared environment.
 
 ## Result
 
-- **V1–V14 apply cleanly** on PostgreSQL 16.16. (WP 0.4 "apply" DoD retired.
+- **V1–V17 apply cleanly** on PostgreSQL 16.16. (WP 0.4 "apply" DoD retired.
   Rollback is not testable: Flyway OSS has no undo migrations.)
 - **RLS holds** for the core invariants (WP 1.3 DoD retired): cross-patient
   reads/writes denied, doctor access limited to `doctor_patient_assignments`,
@@ -82,8 +82,8 @@ shared environment.
    Postgres that this context sees zero rows in patients, follow_up_rows,
    attachments, chat_threads/messages/attachments, assignments, dose_changes,
    doctor_responses, milestones, reminder_schedules and notifications, cannot
-   insert into the core ones, and cannot update/delete existing rows. Not
-   covered: the opt-in context can still read `users`/auth tables (open item 3).
+   insert into the core ones, and cannot update/delete existing rows. Item 3
+   (V17) now closes the `users`/auth-table exposure for this context too.
 
 4. **Virus-scan release path.** RESOLVED by new migration **V16**. New
    `chat_release_message(p_message_id)` (`SECURITY DEFINER`, `search_path = public,
@@ -111,182 +111,50 @@ pg_temp`, EXECUTE revoked from PUBLIC and granted to the app role only) sets
    Side effect to confirm: after V16 nothing running as the app role can change
    `scan_status`; the future scanner role must be granted this explicitly.
 
+5. **Auth tables had no RLS** (formerly open item 3). RESOLVED by new migration
+   **V17**. This is the safer design, chosen on the user's behalf (not just
+   accepted). `users`, `auth_identities`, `auth_sessions` and `otp_challenges`
+   now have ENABLE + FORCE RLS. The app role lost all privileges on them except
+   `SELECT` on its own `users` row (policy `users_self_select`); it can no longer
+   read other users' phone/email, any `otp_challenges.otp_hash`, identities or
+   sessions, and cannot write any of the four tables. A permissive policy for the
+   table owner role (resolved at migrate time) keeps the definer functions
+   working under FORCE; the app role cannot become the owner.
+   The pre-login operations run through 13 narrow `SECURITY DEFINER` functions
+   (`auth_find_identity`, `auth_find_user_by_id`, `auth_find_user_by_email`,
+   `auth_create_user`, `auth_create_identity`, `auth_touch_last_login`,
+   `auth_create_session`, `auth_revoke_sessions`, `auth_otp_insert`,
+   `auth_otp_find`, `auth_otp_increment_attempts`, `auth_otp_invalidate`,
+   `auth_otp_mark_verified`): `search_path = public, pg_temp`, EXECUTE revoked
+   from PUBLIC, granted to the app role only. Each takes only the identifiers it
+   needs, looks up by exact key and returns only the auth columns. There is no
+   list/search-all variant. `auth_create_user` fixes role = patient and status =
+   active (it cannot mint admins). `auth_revoke_sessions` rejects any id other
+   than the session user's. `adapters/pg.ts` now calls only these functions.
+   **Blast radius (investigated):** nothing else reads or joins `users`: the
+   patient, followup, dose, hospital adapters and V4-V16 SQL only reference
+   `users(id)` in foreign keys (checked internally by Postgres, not subject to
+   RLS). So the minimum policy is own-row SELECT; no display-name access was
+   needed. Doctor display names for the UI will need their own narrow function
+   when a domain first needs them.
+   **Residual risk (stated, not hidden):** the functions are callable with
+   arbitrary identifiers by the app role, so a compromised API can still look up
+   one user by id/email/identity, fetch one OTP challenge (including its bcrypt
+   hash) by its unguessable uuid, create a patient user, and link an identity to
+   any user id (`auth_create_identity` trusts the caller's email-verified
+   check). It cannot enumerate or dump. `auth_find_user_by_id` and the OTP
+   functions are used before a session exists, so they cannot require a session
+   user. Tests: `integration/auth-rls.integration.test.ts` (11).
+
 ## Open items needing a decision (not changed)
 
-(Items 1, 2, 4 and 5 moved to "Resolved open items" above; numbering of the rest kept.)
+(Items 1, 2, 3, 4 and 5 are all in "Resolved open items" above. None of the
+original five remain open.)
 
-3. **`users` / `auth_identities` / `auth_sessions` / `otp_challenges` have no
-   RLS**, so the app role can read every user's phone and email. Probably
-   intentional (login reads them before any user context exists), but it widens
-   the blast radius of any SQL-injection or handler bug. Decide: accept, or move
-   auth lookups behind `SECURITY DEFINER` functions.
-
-## Patient + follow-up repositories on real PostgreSQL (second pass)
-
-`patient` and `followup` now have real adapters (`functions/patient/adapters/pg.ts`,
-`functions/followup/adapters/pg.ts`: repository, attachments, hospital lookup),
-wired in each `factory.ts` only when `DATABASE_URL` is set (else the fail-fast
-stubs stay). Integration tests drive the real handlers (`handlerWithDeps`) as
-`postopcare_app`: `integration/patient.integration.test.ts` (19) and
-`integration/followup.integration.test.ts` (36). The in-memory demo harness is
-unchanged.
-
-### Additional defects found and fixed
-
-| #   | Defect (all invisible to fakes)                                                                                                                                                                                                                                                          | Fix                                                                                                                                                                            | Regression test                                                                                                        |
-| --- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------- |
-| 4   | **Hospital validation ran with no RLS context** (it is called before the transaction). `patients` is fail-closed without context, so the primary doctor was never found; and `hospital_doctor_affiliations` had no policy a patient could read. Every non-Virtual hospital was rejected. | Optional `SessionContext` threaded through `HospitalPort`/`HospitalLookup`; the pg lookup applies it per call via `setRlsContext`. New migration **V14** `hda_patient_select`. | `engagement hospital rules > accepts an active affiliation...`; unit `hospital.test.ts` (context forwarding)           |
-| 5   | **Raw Postgres errors became 500s** (and carry row values in `detail`): duplicate `(patient_id, pp_date)` race, duplicate `max_id`, duplicate attachment `object_key`, FK violation on a bad hospital/doctor id.                                                                         | `DbConstraintError` + `classifyPgError` in `@postopcare/common` (kind + constraint name only, never `detail`). Services map it to 409/400 after rollback.                      | `duplicate (patient_id, pp_date)` (3 tests), `a duplicate object key is a 409`, patient FK/dup tests; unit regressions |
-| 6   | **Malformed input reached Postgres**: non-uuid ids (`GET /followup/rows/abc`), impossible dates (`2026-02-31` passes the `YYYY-MM-DD` regex), `weightKg` beyond `NUMERIC(5,2)`.                                                                                                          | Non-uuid ids return not-found/empty in the adapters; `22P02/22008/22007/22003/22001` map to 400.                                                                               | `invalid values are 400s, not raw 500s`, `a malformed row id is a 404`, `a malformed id is a 404`                      |
-| 7   | **Reminder preferences key case.** The column stores `sms_enabled`/`whatsapp_enabled`; the API record is camelCase. The fake hid the mismatch.                                                                                                                                           | Adapter converts both ways (always writes snake_case, reads with defaults).                                                                                                    | `persists every field, with reminder preferences stored snake_case`                                                    |
-
-Type-mapping notes handled in the adapters: `DATE` read as `YYYY-MM-DD` text
-(no timezone shift), `NUMERIC`/`BIGINT` arrive as strings and are converted to
-numbers, timestamps to ISO strings.
-
-### Throw-after-write audit (verified clean)
-
-Every failure path in `patient-service.ts`, `followup-service.ts` and
-`attachment-service.ts` throws **before** the write, and the write is the last
-statement in the transaction callback (create, update, submit, insert
-attachment). Post-commit side effects (reminder cancellation, system card) run
-after the transaction. The integration tests prove it for submit (the reminder
-and card spies read the row as `pending` through a separate connection). The
-only post-write failure is a database error, which correctly rolls back and is
-now mapped to 4xx. No code change was needed.
-
-### Do the tests actually fail when the logic is broken? (mutation checks)
-
-Each mutation was applied temporarily, `npm run test:integration` was run, and
-the mutation was reverted (final run: 87/87 green, adapter files byte-identical
-to the committed versions).
-
-| Mutation                                                  | Result                                                                                                                                                               |
-| --------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Followup repo applies the context as `admin` (RLS bypass) | 5 failed: cross-patient read/edit/submit/list, doctor sees an unassigned patient, unassigned doctor sees rows, other patient attaches/lists, unassigned doctor lists |
-| Patient repo applies the context as `admin`               | 6 failed: cross-patient read/list/update, dashboard assignment scoping, hospital filter, unassigned doctor                                                           |
-| `submitRow` stops stamping `submitted_at`                 | 1 failed: `submit ... stamps submitted_at`                                                                                                                           |
-| `classifyPgError` mapping removed (raw errors escape)     | 8 failed: duplicate race/concurrent/move-date, bad date, weight overflow, duplicate object key, FK and malformed-uuid patient creates                                |
-| Dashboard pending count includes drafts                   | 1 failed: correct pending counts                                                                                                                                     |
-| Rows listed oldest first                                  | 2 failed: own-rows and doctor chart newest-first                                                                                                                     |
-| `DROP POLICY hda_patient_select` (V14 absent)             | 2 failed: affiliated hospital accepted on create and on edit                                                                                                         |
-| Hospital lookup ignores the passed RLS context            | 2 failed: same two tests                                                                                                                                             |
-
-### Fake vs. real PostgreSQL: open points (behavior NOT changed, fakes untouched)
-
-1. **Doctor chart list.** The patient fake denies doctors `listPatients`; real V6
-   `patients_doctor_select` lets a doctor list assigned patients (the dashboard
-   relies on it). Real behavior is the intended one; the fake is only stricter.
-2. **A patient can change its own `primary_doctor_id` / `procedure_hospital_id`.**
-   `patients_patient_update` has no column restriction, and `primary_doctor_id`
-   feeds the engagement-hospital rule, so a patient can point it at a doctor with
-   different affiliations. Decide whether those columns should be admin-only
-   (column-level grant or WITH CHECK).
-3. **`fur_patient_update` WITH CHECK does not require `status = 'draft'`.** The
-   adapter only writes `status` in `submitRow`, and the USING clause blocks edits
-   to non-drafts, but the policy itself would allow a patient session to set
-   `status` on a draft. The adapter does not do this; a SQL-injection or handler
-   bug could.
-4. **`existsByMaxId`** is RLS-scoped on the real database (the fake sees all
-   rows). Only admin calls it, so behavior is equivalent today.
-5. **Hospital resolution is not re-checked at submit.** An affiliation that is
-   deactivated after the draft was created does not block submit (as in the fake).
-6. **`setRlsContext` vs. `normalizeAuthorizerContext`.** Like auth, the new
-   adapters call `setRlsContext` directly; the services already reject a
-   patient/caregiver without a linked `patientId` before any query. Open item 5
-   above is unchanged.
-
-### Sign-off needed (human review required before acceptance)
-
-- **V14 `hda_patient_select`** (new RLS policy): patient/caregiver may SELECT
-  only the affiliations of `patients.primary_doctor_id` for their own chart.
-  SELECT only, no grant change.
-- **RLS context threading through the hospital lookup** (`HospitalPort` /
-  `HospitalLookup` signature change; context applied via the shared helper).
-- **PHI-safe DB error mapping** (`DbConstraintError`): confirm no row value can
-  reach logs or envelopes (messages are fixed strings; `detail` is dropped).
-- **Real `patient` / `followup` adapters** (all SQL, `postopcare_app` only,
-  `assertNotPrivileged` kept).
-- Open point 2 above (patient may edit own `primary_doctor_id`), unchanged.
-- The five open items listed earlier are untouched.
-
-## Dose + hospital repositories on real PostgreSQL (third pass)
-
-`dose` (doctor review) and `hospital` (picker, detail, own affiliations) now have
-real adapters (`functions/dose/adapters/pg.ts`, `functions/hospital/adapters/pg.ts`),
-wired in each `factory.ts` only when `DATABASE_URL` is set (else the fail-fast
-stubs stay). The `admin` domain, the Redis picker cache and the system-card poster
-are untouched, as is the in-memory demo harness. Integration tests drive the real
-handlers as `postopcare_app`: `integration/dose.integration.test.ts` (15) and
-`integration/hospital.integration.test.ts` (14). No new migration (V15) was needed.
-
-### Additional defects found and fixed
-
-| #   | Defect                                                                                                                                                                                                   | Fix                                                                                                                                                       | Regression test                                                                                   |
-| --- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| 8   | **A duplicate response would be a raw 500.** The `doctor_responses.follow_up_row_id` UNIQUE violation (two racing reviews) reached the handler as an unmapped pg error. The fake has no such constraint. | `submitReview` maps `DbConstraintError` outside the transaction: `unique` becomes 409 `CONFLICT`, FK/check/invalid input become 400. Fixed messages only. | `racy duplicate: the real UNIQUE violation surfaces as 409`; unit `DB constraint error mapping`   |
-| 9   | **Concurrent reviews were not serialized.** Without a row lock, two reviews both pass the status guard; the loser only fails at the UNIQUE insert, after doing its writes.                               | `findRowForReview` uses `SELECT ... FOR UPDATE`; the second review waits, then sees `reviewed` and gets 409 from the status guard.                        | `row locking` (a second session's `FOR UPDATE NOWAIT` fails with 55P03); `two concurrent reviews` |
-
-Both are found by reading the real constraints and policies rather than by a
-failing run, so there were no failing first runs to record. The other real-DB
-behaviors (RLS gating, append-only grants) already matched the fakes.
-
-### Throw-after-write audit (clean)
-
-`submitReview` throws only before any write (NOT_FOUND, CONFLICT status guard,
-`responseExists` pre-check). The later failures are meant to abort the whole
-review transaction and are proven to roll back (see atomicity tests). The system
-card is posted after commit and its failure is swallowed. `getDoseChanges`,
-`getResponse` and every hospital service are read-only. No change was needed.
-
-### Do the tests actually fail when the logic is broken? (mutation checks)
-
-Each mutation was applied temporarily, the relevant integration file was run, and
-the file was restored byte-identical.
-
-| Mutation                                                                         | Result                                                                                                  |
-| -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
-| a. dose adapter applies RLS context as `admin`                                   | 3 fail: unassigned doctor review, DB-side RLS rejection, isolation reads                                |
-| b. transaction COMMITs even when the callback throws (not atomic)                | 1 fails: generic mid-review failure leaves partial writes                                               |
-| c. `FOR UPDATE` removed                                                          | `row locking` fails. The concurrency outcome test still passes, because the UNIQUE backstop yields 409. |
-| d. `DbConstraintError` mapping removed from `review-service.ts`                  | racy-duplicate test fails (500 instead of 409)                                                          |
-| e. `AND status='pending'` in `markReviewed` and the service status guard removed | reviewed-row 409 test fails                                                                             |
-| f1. picker drops `hda.status='active'`                                           | 4 hospital tests fail                                                                                   |
-| f2. picker drops `h.status='active'` in SQL only                                 | still passes: the service also filters. With the service filter removed too, 4 fail.                    |
-| f3. hospital adapter applies RLS context as `admin`                              | non-primary-doctor characterization fails                                                               |
-| g. `DROP POLICY hda_patient_select` (local DB, restored in `finally`)            | patient `forPatient` test fails; `db:info` shows V1-V14 unchanged afterwards                            |
-
-### Fake vs. real: open points (not decided here)
-
-1. **`fur_doctor_update` covers all columns.** An assigned doctor can UPDATE lab
-   values, `engagement_hospital_*`, `corrected_*`, `patient_id` and any status,
-   outside the review path. Characterized: they can set `engagement_hospital_id`
-   and move a row between ASSIGNED patients; moving to an unassigned patient is
-   rejected by WITH CHECK. The review path itself (`markReviewed`) writes only
-   `doctor_prescribed_doses, status, reviewed_at, reviewed_by`, so it cannot
-   reassign hospital or patient (tested).
-2. **`fur_doctor_select` shows DRAFT rows** to the assigned doctor; the status
-   guard returns 409 for them.
-3. **Assigned non-primary doctor with `forPatient`.** `hda_doctor_select` shows a
-   doctor only their own affiliations, so such a doctor gets Virtual only. The
-   fake returns the primary doctor's affiliations. No policy was added.
-4. **Name ordering** uses `COLLATE "C"` to match the fake's code-point sort. A
-   locale-aware sort is a product decision.
-5. **`listDoctorAffiliations`** returns inactive affiliations too (as the fake
-   does), ordered primary first, then name.
-6. **Dose-change tie ordering** is `changed_at`, then canonical `DOSE_KEYS`
-   order, then id (all changes in one review share `changed_at`).
-7. Existing open decisions are unchanged: a patient can change their own
-   `primary_doctor_id`; `fur_patient_update` WITH CHECK lacks `status='draft'`.
-
-### Sign-off needed (human review required before acceptance)
-
-- Dose review authorization/RLS path: one transaction under doctor RLS, with
-  `FOR UPDATE` locking and the 409 mapping.
 - Hospital picker's reliance on `hda_patient_select` (V14) and the doctor
   affiliation policies.
 - The characterization findings above (doctor update scope, non-primary doctor).
-- Migrations V15 (chat_mark_read authorization) and V16 (virus-scan release, scan_status guard) were added; item 3 may add more.
+- Migrations V15 (chat_mark_read authorization) and V16 (virus-scan release, scan_status guard) were addedand V17 (auth tables RLS + definer functions) were added.
 
 ## Sign-off needed (open-items fix)
 
@@ -310,6 +178,18 @@ the file was restored byte-identical.
   `SECURITY DEFINER` function. Please review the visibility predicate against
   V11, the decision to reject (not ignore) a mismatched reader id, and the
   decision to exclude admins from read receipts (made on the user's behalf).
+- **Item 3 (auth tables RLS, V17):** FORCE RLS on four tables, privilege
+  revokes, an owner-role policy, and 13 `SECURITY DEFINER` functions. The
+  choice to implement the safer design instead of accepting the exposure was
+  made on the user's behalf. Please review: the own-row-only `users` policy,
+  that `auth_create_identity` / `auth_find_*` / `auth_otp_find` remain callable
+  with arbitrary ids pre-login (residual risk above), and that the owner policy
+  is acceptable for the real Aurora owner role.
+- **Summary of design choices made on the user's behalf:** **item 3** (V17 safer
+  design) and **item 5** (strict default plus auth-only named opt-in). Items 1
+  (reject mismatched reader, admins get no read receipts), 2 (revokes and
+  `pending`-only inserts) and 4 (self-healing TTL) also include choices to
+  confirm. All five items touch auth, RLS or grants and need human sign-off.
 
 ## Not done / out of scope
 

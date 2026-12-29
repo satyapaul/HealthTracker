@@ -9,10 +9,11 @@
  *   verified once, lazily, on first use ({@link assertNotPrivileged}) so a
  *   superuser connection string fails loudly instead of silently bypassing RLS.
  *
- * Note: the auth tables (users, auth_identities, auth_sessions, otp_challenges)
- * carry no RLS today — login must read them before any user context exists — so
- * correctness here does not depend on the session context. We still apply it
- * once known, so later RLS tables touched in the same transaction are scoped.
+ * Note: the four auth tables (users, auth_identities, auth_sessions,
+ * otp_challenges) have FORCE RLS (V17) and the app role has no direct access to
+ * them beyond reading its own users row. Every operation below goes through a
+ * narrow SECURITY DEFINER function (`auth_*`), which takes only the identifiers
+ * it needs and returns only the columns this domain uses.
  */
 import {
   assertNotPrivileged,
@@ -45,8 +46,6 @@ interface UserRow {
   linked_patient_id: string | null;
 }
 
-const USER_COLUMNS = 'id, role, display_name, email, phone_number, status, linked_patient_id';
-
 function toUser(r: UserRow): UserRecord {
   return {
     id: r.id,
@@ -59,6 +58,20 @@ function toUser(r: UserRow): UserRecord {
   };
 }
 
+interface IdentityRow {
+  id: string;
+  user_id: string;
+  provider: AuthProvider;
+  provider_subject: string;
+}
+function toIdentity(r: IdentityRow): AuthIdentityRecord {
+  return {
+    id: r.id,
+    userId: r.user_id,
+    provider: r.provider,
+    providerSubject: r.provider_subject,
+  };
+}
 class PgAuthRepository implements AuthRepository {
   constructor(private readonly client: PoolClient) {}
 
@@ -80,104 +93,77 @@ class PgAuthRepository implements AuthRepository {
     provider: AuthProvider,
     providerSubject: string
   ): Promise<AuthIdentityRecord | null> {
-    const { rows } = await this.client.query(
-      `SELECT id, user_id, provider, provider_subject
-         FROM auth_identities WHERE provider = $1 AND provider_subject = $2`,
-      [provider, providerSubject]
-    );
-    const r = rows[0];
-    return r
-      ? {
-          id: r.id,
-          userId: r.user_id,
-          provider: r.provider,
-          providerSubject: r.provider_subject,
-        }
-      : null;
-  }
-
-  async findUserById(userId: string): Promise<UserRecord | null> {
-    const { rows } = await this.client.query(`SELECT ${USER_COLUMNS} FROM users WHERE id = $1`, [
-      userId,
+    const { rows } = await this.client.query('SELECT * FROM auth_find_identity($1, $2)', [
+      provider,
+      providerSubject,
     ]);
+    return rows[0] ? toIdentity(rows[0]) : null;
+  }
+  async findUserById(userId: string): Promise<UserRecord | null> {
+    const { rows } = await this.client.query('SELECT * FROM auth_find_user_by_id($1)', [userId]);
     return rows[0] ? toUser(rows[0]) : null;
   }
-
   async findUserByEmail(email: string): Promise<UserRecord | null> {
     // users.email is CITEXT, so this comparison is case-insensitive.
-    const { rows } = await this.client.query(`SELECT ${USER_COLUMNS} FROM users WHERE email = $1`, [
-      email,
-    ]);
+    const { rows } = await this.client.query('SELECT * FROM auth_find_user_by_email($1)', [email]);
     return rows[0] ? toUser(rows[0]) : null;
   }
-
   async createUser(input: NewUserInput): Promise<UserRecord> {
-    const { rows } = await this.client.query(
-      `INSERT INTO users (id, role, display_name, email, phone_number, status)
-       VALUES ($1, $2, $3, $4, $5, $6)
-       RETURNING ${USER_COLUMNS}`,
-      [input.id, input.role, input.displayName, input.email, input.phoneNumber, input.status]
-    );
+    // The function fixes role = 'patient' and status = 'active'; callers cannot
+    // mint another role through it. Fail loudly if the service ever asks.
+    if (input.role !== 'patient' || input.status !== 'active') {
+      throw new Error('createUser: only active patient users can be created at login');
+    }
+    const { rows } = await this.client.query('SELECT * FROM auth_create_user($1, $2, $3, $4)', [
+      input.id,
+      input.displayName,
+      input.email,
+      input.phoneNumber,
+    ]);
     return toUser(rows[0]);
   }
-
   async createIdentity(input: NewIdentityInput): Promise<AuthIdentityRecord> {
     const { rows } = await this.client.query(
-      `INSERT INTO auth_identities (id, user_id, provider, provider_subject, email_from_provider)
-       VALUES ($1, $2, $3, $4, $5)
-       RETURNING id, user_id, provider, provider_subject`,
+      'SELECT * FROM auth_create_identity($1, $2, $3, $4, $5)',
       [input.id, input.userId, input.provider, input.providerSubject, input.emailFromProvider]
     );
-    const r = rows[0];
-    return {
-      id: r.id,
-      userId: r.user_id,
-      provider: r.provider,
-      providerSubject: r.provider_subject,
-    };
+    return toIdentity(rows[0]);
   }
-
   async updateLastLogin(userId: string, at: Date): Promise<void> {
-    await this.client.query('UPDATE users SET last_login_at = $2 WHERE id = $1', [userId, at]);
+    await this.client.query('SELECT auth_touch_last_login($1, $2)', [userId, at]);
   }
-
   async createSession(input: NewSessionInput): Promise<void> {
-    await this.client.query(
-      'INSERT INTO auth_sessions (id, user_id, expires_at) VALUES ($1, $2, $3)',
-      [input.id, input.userId, input.expiresAt]
-    );
+    await this.client.query('SELECT auth_create_session($1, $2, $3)', [
+      input.id,
+      input.userId,
+      input.expiresAt,
+    ]);
   }
-
   async revokeSessionsForUser(userId: string, at: Date): Promise<number> {
-    const res = await this.client.query(
-      'UPDATE auth_sessions SET revoked_at = $2 WHERE user_id = $1 AND revoked_at IS NULL',
-      [userId, at]
-    );
-    return res.rowCount ?? 0;
+    const { rows } = await this.client.query('SELECT auth_revoke_sessions($1, $2) AS n', [
+      userId,
+      at,
+    ]);
+    return rows[0]?.n ?? 0;
   }
-
   async insertOtpChallenge(input: {
     id: string;
     phoneNumber: string;
     otpHash: string;
     expiresAt: Date;
   }): Promise<void> {
-    await this.client.query(
-      `INSERT INTO otp_challenges (id, phone_number, otp_hash, expires_at)
-       VALUES ($1, $2, $3, $4)`,
-      [input.id, input.phoneNumber, input.otpHash, input.expiresAt]
-    );
+    await this.client.query('SELECT auth_otp_insert($1, $2, $3, $4)', [
+      input.id,
+      input.phoneNumber,
+      input.otpHash,
+      input.expiresAt,
+    ]);
   }
-
   async findOtpChallenge(challengeId: string): Promise<OtpChallengeRecord | null> {
     // A malformed id can never match a uuid column; treat it as "unknown"
     // rather than letting Postgres raise an invalid-uuid error.
     if (!isUuid(challengeId)) return null;
-    const { rows } = await this.client.query(
-      `SELECT id, phone_number, otp_hash, expires_at, attempts, verified_at
-         FROM otp_challenges WHERE id = $1`,
-      [challengeId]
-    );
+    const { rows } = await this.client.query('SELECT * FROM auth_otp_find($1)', [challengeId]);
     const r = rows[0];
     return r
       ? {
@@ -190,28 +176,20 @@ class PgAuthRepository implements AuthRepository {
         }
       : null;
   }
-
   async incrementOtpAttempts(challengeId: string): Promise<number> {
-    const { rows } = await this.client.query(
-      'UPDATE otp_challenges SET attempts = attempts + 1 WHERE id = $1 RETURNING attempts',
-      [challengeId]
-    );
-    return rows[0]?.attempts ?? 0;
+    const { rows } = await this.client.query('SELECT auth_otp_increment_attempts($1) AS n', [
+      challengeId,
+    ]);
+    return rows[0]?.n ?? 0;
   }
-
   async invalidateOtpChallenge(challengeId: string): Promise<void> {
     // The table has no "invalidated" flag; a spent challenge is simply removed.
-    await this.client.query('DELETE FROM otp_challenges WHERE id = $1', [challengeId]);
+    await this.client.query('SELECT auth_otp_invalidate($1)', [challengeId]);
   }
-
   async markOtpVerified(challengeId: string, at: Date): Promise<void> {
-    await this.client.query('UPDATE otp_challenges SET verified_at = $2 WHERE id = $1', [
-      challengeId,
-      at,
-    ]);
+    await this.client.query('SELECT auth_otp_mark_verified($1, $2)', [challengeId, at]);
   }
 }
-
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 function isUuid(value: string): boolean {
   return UUID_RE.test(value);
