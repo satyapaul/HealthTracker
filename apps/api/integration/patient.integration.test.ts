@@ -391,3 +391,148 @@ describe('GET /patients as a doctor (dashboard)', () => {
     expect(r.json.data.patients).toEqual([]);
   });
 });
+
+describe('V18: primary_doctor_id / procedure_hospital_id are admin-only', () => {
+  const snapshot = async (patientId: string) =>
+    (
+      await rows<{ primary_doctor_id: string | null; procedure_hospital_id: string | null }>(
+        admin,
+        'SELECT primary_doctor_id, procedure_hospital_id FROM patients WHERE id = $1',
+        [patientId]
+      )
+    )[0];
+  /** Raw UPDATE as `postopcare_app` with a chosen RLS context (bypasses the API guard). */
+  async function rawUpdate(
+    role: string,
+    patientId: string | null,
+    sql: string,
+    params: unknown[]
+  ): Promise<{ code?: string; constraint?: string; rowCount?: number }> {
+    const c = await app.connect();
+    try {
+      await c.query('BEGIN');
+      await c.query(
+        `SELECT set_config('app.current_user_id',$1,true),
+                set_config('app.current_role',$2,true),
+                set_config('app.current_patient_id',$3,true)`,
+        [role === 'admin' ? id.adminUser : id.patientUserA, role, patientId ?? '']
+      );
+      try {
+        const r = await c.query(sql, params);
+        return { rowCount: r.rowCount ?? 0 };
+      } catch (e) {
+        const err = e as { code?: string; constraint?: string };
+        return { code: err.code, constraint: err.constraint };
+      } finally {
+        await c.query('ROLLBACK');
+      }
+    } finally {
+      c.release();
+    }
+  }
+  it('API: a patient self-assigning a primary doctor is 403 and the row is unchanged', async () => {
+    const before = await snapshot(id.patientA);
+    const r = await call('PATCH', `/patients/${id.patientA}`, as.patientA(), {
+      primaryDoctorId: id.doctor2,
+    });
+    expect(r.status).toBe(403);
+    expect(r.json.error.code).toBe('FORBIDDEN');
+    expect(await snapshot(id.patientA)).toEqual(before);
+  });
+  it('API: a patient changing procedureHospitalId is 403 and the row is unchanged', async () => {
+    const before = await snapshot(id.patientA);
+    const r = await call('PATCH', `/patients/${id.patientA}`, as.patientA(), {
+      procedureHospitalId: id.hospital2,
+    });
+    expect(r.status).toBe(403);
+    expect(await snapshot(id.patientA)).toEqual(before);
+  });
+  it('API: re-sending the unchanged values succeeds (200)', async () => {
+    const before = await snapshot(id.patientA);
+    const r = await call('PATCH', `/patients/${id.patientA}`, as.patientA(), {
+      primaryDoctorId: before.primary_doctor_id,
+      diagnosis: 'Still fine',
+    });
+    expect(r.status).toBe(200);
+    expect(r.json.data.diagnosis).toBe('Still fine');
+    expect((await snapshot(id.patientA)).primary_doctor_id).toBe(before.primary_doctor_id);
+  });
+  it('API: an admin can change both columns', async () => {
+    const r = await call('PATCH', `/patients/${id.patientC}`, as.admin(), {
+      primaryDoctorId: id.doctor2,
+      procedureHospitalId: id.hospital2,
+    });
+    expect(r.status).toBe(200);
+    const after = await snapshot(id.patientC);
+    expect(after.primary_doctor_id).toBe(id.doctor2);
+    expect(after.procedure_hospital_id).toBe(id.hospital2);
+  });
+  it('DB: a patient-context raw UPDATE of primary_doctor_id fails with 42501', async () => {
+    const r = await rawUpdate(
+      'patient',
+      id.patientA,
+      'UPDATE patients SET primary_doctor_id = $2 WHERE id = $1',
+      [id.patientA, id.doctor2]
+    );
+    expect(r.code).toBe('42501');
+    expect(r.constraint).toBe('patients_admin_only_columns');
+  });
+  it('DB: a patient-context raw UPDATE of procedure_hospital_id fails with 42501', async () => {
+    const r = await rawUpdate(
+      'patient',
+      id.patientA,
+      'UPDATE patients SET procedure_hospital_id = $2 WHERE id = $1',
+      [id.patientA, id.hospital2]
+    );
+    expect(r.code).toBe('42501');
+  });
+  it('DB: clearing primary_doctor_id to NULL as a patient also fails', async () => {
+    const r = await rawUpdate(
+      'patient',
+      id.patientA,
+      'UPDATE patients SET primary_doctor_id = NULL WHERE id = $1',
+      [id.patientA]
+    );
+    expect(r.code).toBe('42501');
+  });
+  it('DB: a doctor-role session (no patient scope) cannot change them either', async () => {
+    const r = await rawUpdate(
+      'doctor',
+      null,
+      'UPDATE patients SET primary_doctor_id = $2 WHERE id = $1',
+      [id.patientA, id.doctor2]
+    );
+    // Either RLS hides the row (0 rows) or the trigger rejects; never a change.
+    expect(r.code === '42501' || r.rowCount === 0).toBe(true);
+  });
+  it('DB: a patient re-sending the same value succeeds (not a change)', async () => {
+    const before = await snapshot(id.patientA);
+    const r = await rawUpdate(
+      'patient',
+      id.patientA,
+      'UPDATE patients SET primary_doctor_id = $2, procedure_hospital_id = $3 WHERE id = $1',
+      [id.patientA, before.primary_doctor_id, before.procedure_hospital_id]
+    );
+    expect(r.code).toBeUndefined();
+    expect(r.rowCount).toBe(1);
+  });
+  it('DB: a patient can still update other columns', async () => {
+    const r = await rawUpdate(
+      'patient',
+      id.patientA,
+      'UPDATE patients SET phone_number = $2 WHERE id = $1',
+      [id.patientA, '+919000000111']
+    );
+    expect(r.rowCount).toBe(1);
+  });
+  it('DB: an admin-context raw UPDATE of both columns succeeds', async () => {
+    const r = await rawUpdate(
+      'admin',
+      null,
+      'UPDATE patients SET primary_doctor_id = $2, procedure_hospital_id = $3 WHERE id = $1',
+      [id.patientB, id.doctor2, id.hospital2]
+    );
+    expect(r.code).toBeUndefined();
+    expect(r.rowCount).toBe(1);
+  });
+});

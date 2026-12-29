@@ -12,7 +12,7 @@
  * No PHI is logged or placed in error messages. All reads/writes run inside a
  * transaction with the RLS session context set first.
  */
-import { DbConstraintError } from '@postopcare/common';
+import { DbConstraintError, DbPermissionError } from '@postopcare/common';
 import { AppError } from '../envelope';
 import type { PatientDeps } from '../deps';
 import type { Principal } from '../http';
@@ -38,6 +38,9 @@ const DEFAULT_REMINDER_PREFS: ReminderPreferences = {
  * transaction rolled back) to a 4xx. Anything else is re-thrown unchanged (5xx).
  */
 function mapConstraintError(err: unknown): never {
+  if (err instanceof DbPermissionError) {
+    throw new AppError('FORBIDDEN', 'You are not permitted to make this change');
+  }
   if (err instanceof DbConstraintError) {
     if (err.kind === 'unique') {
       throw new AppError('CONFLICT', 'A chart with this record number already exists', {
@@ -276,6 +279,9 @@ export async function listDoctorDashboard(
   }));
 }
 
+/** Chart fields only an admin may change (V18 trigger is the DB-layer guard). */
+const ADMIN_ONLY_FIELDS = ['procedureHospitalId', 'primaryDoctorId'] as const;
+
 /** Mutable fields accepted on update (handler pre-validates types). */
 export interface UpdatePatientCommand {
   name?: string;
@@ -330,6 +336,7 @@ export async function updatePatient(
   if (cmd.whatsappNumber !== undefined) update.whatsappNumber = cmd.whatsappNumber;
   if (cmd.reminderPreferences !== undefined) update.reminderPreferences = cmd.reminderPreferences;
   if (cmd.reminderOptOut !== undefined) update.reminderOptOut = cmd.reminderOptOut;
+  // procedureHospitalId / primaryDoctorId are admin-only (V18); handled below.
   if (cmd.procedureHospitalId !== undefined)
     update.procedureHospitalId = assertRequired(cmd.procedureHospitalId, 'procedureHospitalId');
   if (cmd.defaultFollowupHospitalId !== undefined)
@@ -344,6 +351,20 @@ export async function updatePatient(
   const record = await deps.db
     .transaction(async (repo) => {
       await repo.setSessionContext(ctx);
+      if (principal.role !== 'admin') {
+        // Admin-only columns: a non-admin may re-send the current value (no
+        // change) but never change it. The DB trigger (V18) is the backstop.
+        const current = await repo.findPatientById(id);
+        if (!current) return null;
+        for (const key of ADMIN_ONLY_FIELDS) {
+          if (update[key] === undefined) continue;
+          if (update[key] !== current[key]) {
+            throw new AppError('FORBIDDEN', `Only an admin may change '${key}'`, { field: key });
+          }
+          delete update[key];
+        }
+        if (Object.keys(update).length === 0) return current;
+      }
       return repo.updatePatient(id, update);
     })
     .catch(mapConstraintError);

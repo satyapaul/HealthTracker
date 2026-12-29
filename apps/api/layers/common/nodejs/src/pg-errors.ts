@@ -45,3 +45,25 @@ export function classifyPgError(err: unknown): DbConstraintError | null {
   if (INVALID_INPUT_CODES.has(code)) return new DbConstraintError('invalid_input', name);
   return null;
 }
+
+/**
+ * A permission failure raised by the database (SQLSTATE 42501: a guard trigger
+ * such as V18 `patients_admin_only_columns`, or an RLS WITH CHECK rejection).
+ * Message is fixed; only the constraint name is kept (no values, no PHI).
+ */
+export class DbPermissionError extends Error {
+  readonly constraint: string | null;
+  constructor(constraint: string | null) {
+    super('Database permission denied');
+    this.name = 'DbPermissionError';
+    this.constraint = constraint;
+  }
+}
+
+/** Map a thrown pg error to a {@link DbPermissionError} (42501), else null. */
+export function classifyPgPermissionError(err: unknown): DbPermissionError | null {
+  if (typeof err !== 'object' || err === null) return null;
+  const { code, constraint } = err as { code?: unknown; constraint?: unknown };
+  if (code !== '42501') return null;
+  return new DbPermissionError(typeof constraint === 'string' ? constraint : null);
+}

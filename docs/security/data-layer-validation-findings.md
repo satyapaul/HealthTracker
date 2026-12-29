@@ -152,18 +152,72 @@ The five items originally listed here are resolved (see "Resolved open items"
 above). These decisions, found in the second and third passes below, are still
 open and unchanged:
 
-1. **A patient can change their own `primary_doctor_id` / `procedure_hospital_id`.**
-   `patients_patient_update` has no column restriction. `primary_doctor_id`
-   drives the engagement-hospital rule (V14), doctor chat visibility (V11) and
-   the V15 `chat_mark_read` check, so a patient can repoint it at any doctor.
-   This is the most important remaining item. Options: make those columns
-   admin-only via a column-level grant, or add a WITH CHECK that pins them.
+1. ~~A patient can change their own `primary_doctor_id` / `procedure_hospital_id`.~~
+   **Resolved in the fourth pass (V18), see "Resolved (fourth pass)" below.**
 2. **`fur_patient_update` WITH CHECK does not require `status = 'draft'`.**
 3. **`fur_doctor_update` covers every column.** An assigned doctor can edit lab
    values, the engagement hospital and `patient_id` outside the review path,
    with no audit trail.
 4. **`fur_doctor_select` shows DRAFT rows** to the assigned doctor.
 5. **An assigned non-primary doctor gets Virtual only** from the hospital picker.
+
+## Resolved (fourth pass)
+
+Decisions below were made on the user's behalf (approved defaults) and still need
+human sign-off. Items are appended here as they are closed.
+
+### Item A: patient could change own `primary_doctor_id` / `procedure_hospital_id` (V18)
+
+**Chosen:** both columns are admin-only.
+
+- **DB (V18, `patients_guard_admin_only_columns`):** a `BEFORE UPDATE OF
+primary_doctor_id, procedure_hospital_id` trigger rejects any change
+  (`IS DISTINCT FROM`, including setting NULL) unless `app_current_role() = 'admin'`.
+  It raises SQLSTATE `42501` with a fixed message and constraint name
+  `patients_admin_only_columns` (no values, no PHI). SECURITY INVOKER, `search_path`
+  pinned, no new grants. A column-level GRANT was rejected because the app role is
+  shared by patients, doctors and admins; a WITH CHECK was rejected because it cannot
+  see the old row.
+- **API (`updatePatient`):** a non-admin that sends either field gets the current
+  row read under RLS. A value equal to the stored one is dropped (no-op, still 200);
+  a different value is a `403 FORBIDDEN` before any write. The DB `42501` is also
+  mapped (new `DbPermissionError` / `classifyPgPermissionError` in `@postopcare/common`,
+  used by the patient adapter only) to `403`, never a raw 500. `classifyPgError` is
+  unchanged, so other domains' behavior did not change.
+- **Tests:** unit (fake models the trigger; 403 for patient and caregiver,
+  mixed update changes nothing, unchanged re-send 200, admin 200, cross-patient 404,
+  DB-guard error maps to 403) and 11 integration tests (API spoofing attempts for
+  both columns, unchanged re-send, admin change, raw `postopcare_app` UPDATEs as
+  patient / doctor / admin, NULL-ing, other columns still editable).
+- **Mutation check:** trigger disabled: 3 DB integration tests fail. API guard
+  removed with trigger and mapping on: all tests still pass (the DB guard plus the
+  mapping alone produce the same 403; the API check is defense in depth and is
+  covered only when the mapping is also removed). Guard and mapping both removed:
+  5 unit and 2 integration tests fail. All restored afterwards.
+
+New findings and open points (not changed here):
+
+- **Other patient-editable header fields are questionable.** `patients_patient_update`
+  still lets a patient edit `name`, `diagnosis`, `histopathology`,
+  `anastomosis_type`, `date_of_operation`, `age_years`, `sex`, `contact_email`,
+  `photo_url` and `default_followup_hospital_id` on their own row. At the DB layer
+  they can also change `max_id` (the API does not expose it). Several are clinical
+  or identity fields that an admin onboards. Decision needed on which should be
+  admin-only too.
+- **UUID comparison is string-based in the API.** A non-admin re-sending the same
+  id in a different case (e.g. upper-case UUID) is treated as a change and gets 403,
+  while Postgres would consider it equal. Conservative and safe; a malformed id from a
+  patient is also 403 rather than 400.
+- **Fake vs. real:** the fake throws `DbPermissionError` directly from
+  `updatePatient`, while the real adapter receives a pg error and converts it in
+  `guarded`. The fake compares strings, Postgres compares uuids.
+- **Any session without `app.current_role = 'admin'` is blocked, including a
+  superuser or ops session.** Maintenance and the future case-transfer flow
+  (Phase 6, which also changes the primary doctor) must set the admin session
+  context via the shared helper.
+- **Existing paths:** a patient profile edit that re-sends `primaryDoctorId` /
+  `procedureHospitalId` unchanged still succeeds. No other existing API path
+  writes these columns. Nothing was left unimplemented.
 
 ## Patient + follow-up repositories on real PostgreSQL (second pass)
 
@@ -367,6 +421,12 @@ the file was restored byte-identical.
   (reject mismatched reader, admins get no read receipts), 2 (revokes and
   `pending`-only inserts) and 4 (self-healing TTL) also include choices to
   confirm. All five items touch auth, RLS or grants and need human sign-off.
+
+- **Item A, fourth pass (V18, patients admin-only columns):** new trigger
+  `trg_patients_admin_only_columns` (authorization/RLS) plus an API guard and a
+  403 mapping. Please confirm: admin-only is the right rule, that superuser/ops
+  sessions without an admin context are also blocked, the string-based uuid
+  comparison, and the open point about other patient-editable header fields.
 
 ## Not done / out of scope
 

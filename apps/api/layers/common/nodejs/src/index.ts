@@ -19,4 +19,9 @@ export {
   assertNotPrivileged,
 } from './pg';
 export type { DbConstraintKind } from './pg-errors';
-export { DbConstraintError, classifyPgError } from './pg-errors';
+export {
+  DbConstraintError,
+  DbPermissionError,
+  classifyPgError,
+  classifyPgPermissionError,
+} from './pg-errors';

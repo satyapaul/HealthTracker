@@ -3,6 +3,7 @@
  * RLS visibility rules the V4 policies enforce in PostgreSQL, so unit tests can
  * assert cross-patient access is denied without a database.
  */
+import { DbPermissionError } from '@postopcare/common';
 import type { PatientDeps } from '../deps';
 import type { Clock } from '../ports/clock';
 import type { IdGenerator } from '../ports/ids';
@@ -138,6 +139,15 @@ export class FakeDb implements DbPort, PatientRepository {
   async updatePatient(id: string, input: PatientUpdateInput): Promise<PatientRecord | null> {
     const row = this.rows.get(id);
     if (!row || !this.canSee(row)) return null;
+    // Mirror the V18 trigger: a CHANGE to primary_doctor_id / procedure_hospital_id
+    // is rejected (SQLSTATE 42501) unless the session role is admin.
+    if (this.ctx?.role !== 'admin') {
+      for (const key of ['primaryDoctorId', 'procedureHospitalId'] as const) {
+        if (input[key] !== undefined && input[key] !== row[key]) {
+          throw new DbPermissionError('patients_admin_only_columns');
+        }
+      }
+    }
     const updated: PatientRecord = {
       ...row,
       ...Object.fromEntries(Object.entries(input).filter(([, v]) => v !== undefined)),

@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { classifyPgError, DbConstraintError } from './pg-errors';
+import {
+  classifyPgError,
+  classifyPgPermissionError,
+  DbConstraintError,
+  DbPermissionError,
+} from './pg-errors';
 
 describe('classifyPgError', () => {
   it.each([
@@ -39,5 +44,26 @@ describe('classifyPgError', () => {
 
   it('handles a missing constraint name', () => {
     expect(classifyPgError({ code: '23505' })?.constraint).toBeNull();
+  });
+});
+
+describe('classifyPgPermissionError', () => {
+  it('maps 42501 to DbPermissionError with a fixed, value-free message', () => {
+    const e = classifyPgPermissionError({
+      code: '42501',
+      constraint: 'patients_admin_only_columns',
+      detail: 'SECRET-123',
+      message: 'SECRET-123',
+    });
+    expect(e).toBeInstanceOf(DbPermissionError);
+    expect(e?.constraint).toBe('patients_admin_only_columns');
+    expect(JSON.stringify(e)).not.toContain('SECRET');
+    expect(e?.message).not.toContain('SECRET');
+  });
+  it('returns null for other codes and non-objects; classifyPgError ignores 42501', () => {
+    expect(classifyPgPermissionError({ code: '23505' })).toBeNull();
+    expect(classifyPgPermissionError(null)).toBeNull();
+    expect(classifyPgPermissionError('42501')).toBeNull();
+    expect(classifyPgError({ code: '42501' })).toBeNull();
   });
 });

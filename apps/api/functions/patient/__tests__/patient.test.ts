@@ -7,7 +7,7 @@
 import { describe, it, expect } from 'vitest';
 import { route } from '../router';
 import type { PatientRequest, Principal } from '../http';
-import { DbConstraintError } from '@postopcare/common';
+import { DbConstraintError, DbPermissionError } from '@postopcare/common';
 import { makeBundle } from './fakes';
 
 function req(
@@ -436,5 +436,94 @@ describe('DB constraint errors map to 4xx (never a raw 500)', () => {
       req({ method: 'POST', path: '/patients', principal: admin, body: fullChartBody() })
     );
     expect(res.statusCode).toBe(500);
+  });
+});
+
+describe('PATCH /patients/{id}: primaryDoctorId / procedureHospitalId are admin-only (V18)', () => {
+  const HOSP = '11111111-1111-1111-1111-111111111111';
+  const OTHER = '22222222-2222-2222-2222-222222222222';
+  async function seeded(role: 'patient' | 'caregiver' = 'patient') {
+    const b = makeBundle();
+    await route(
+      b.deps,
+      req({
+        method: 'POST',
+        path: '/patients',
+        principal: admin,
+        body: fullChartBody({ primaryDoctorId: 'doc-1' }),
+      })
+    );
+    const id = 'patient-uuid-1';
+    const self: Principal = { userId: 'user-1', role, patientId: id };
+    const patch = (principal: Principal, body: Record<string, unknown>) =>
+      route(
+        b.deps,
+        req({
+          method: 'PATCH',
+          path: `/patients/${id}`,
+          principal,
+          body: JSON.stringify(body),
+        })
+      );
+    return { b, id, self, patch };
+  }
+  it.each(['patient', 'caregiver'] as const)(
+    '%s changing primaryDoctorId (self-assign a doctor) is a 403 and nothing changes',
+    async (role) => {
+      const { b, id, self, patch } = await seeded(role);
+      const res = await patch(self, { primaryDoctorId: 'attacker-doc' });
+      expect(res.statusCode).toBe(403);
+      expect(parse(res.body).error?.code).toBe('FORBIDDEN');
+      expect(b.db.rows.get(id)?.primaryDoctorId).toBe('doc-1');
+    }
+  );
+  it('a patient changing procedureHospitalId is a 403 and nothing changes', async () => {
+    const { b, id, self, patch } = await seeded();
+    const res = await patch(self, { procedureHospitalId: OTHER });
+    expect(res.statusCode).toBe(403);
+    expect(b.db.rows.get(id)?.procedureHospitalId).toBe(HOSP);
+  });
+  it('a rejected mixed update changes no other field either', async () => {
+    const { b, id, self, patch } = await seeded();
+    const res = await patch(self, { diagnosis: 'sneaky', primaryDoctorId: 'attacker-doc' });
+    expect(res.statusCode).toBe(403);
+    expect(b.db.rows.get(id)?.diagnosis).toBe('DCLD');
+  });
+  it('re-sending the unchanged values still succeeds and applies the other fields', async () => {
+    const { b, id, self, patch } = await seeded();
+    const res = await patch(self, {
+      primaryDoctorId: 'doc-1',
+      procedureHospitalId: HOSP,
+      diagnosis: 'Updated dx',
+    });
+    expect(res.statusCode).toBe(200);
+    expect(b.db.rows.get(id)?.diagnosis).toBe('Updated dx');
+    expect(b.db.rows.get(id)?.primaryDoctorId).toBe('doc-1');
+  });
+  it('re-sending only unchanged admin-only values is a 200 no-op', async () => {
+    const { self, patch } = await seeded();
+    const res = await patch(self, { primaryDoctorId: 'doc-1' });
+    expect(res.statusCode).toBe(200);
+  });
+  it('an admin may change both columns', async () => {
+    const { b, id, patch } = await seeded();
+    const res = await patch(admin, { primaryDoctorId: 'doc-2', procedureHospitalId: OTHER });
+    expect(res.statusCode).toBe(200);
+    expect(b.db.rows.get(id)?.primaryDoctorId).toBe('doc-2');
+    expect(b.db.rows.get(id)?.procedureHospitalId).toBe(OTHER);
+  });
+  it('a patient cannot probe another patient chart through these fields (404)', async () => {
+    const { patch } = await seeded();
+    const res = await patch(patientPrincipal('other-patient'), { primaryDoctorId: 'x' });
+    expect(res.statusCode).toBe(404);
+  });
+  it('the DB guard (permission error from the repository) maps to 403, never 500', async () => {
+    const { b, patch } = await seeded();
+    b.db.updatePatient = async () => {
+      throw new DbPermissionError('patients_admin_only_columns');
+    };
+    const res = await patch(admin, { diagnosis: 'x' });
+    expect(res.statusCode).toBe(403);
+    expect(parse(res.body).error?.code).toBe('FORBIDDEN');
   });
 });

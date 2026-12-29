@@ -9,11 +9,14 @@
  * - The pool MUST connect as the least-privilege `postopcare_app` role; this is
  *   verified once, lazily ({@link assertNotPrivileged}).
  * - Client-attributable DB errors (unique / FK / bad input) are surfaced as
- *   {@link DbConstraintError} (PHI-free) so the service can map them to 4xx.
+ *   {@link DbConstraintError}, and permission failures (42501, e.g. the V18
+ *   admin-only column guard) as DbPermissionError (both PHI-free) so the
+ *   service can map them to 4xx.
  */
 import {
   assertNotPrivileged,
   classifyPgError,
+  classifyPgPermissionError,
   setRlsContext,
   withTransaction,
   type Pool,
@@ -143,7 +146,7 @@ async function guarded<T>(fn: () => Promise<T>): Promise<T> {
   try {
     return await fn();
   } catch (err) {
-    throw classifyPgError(err) ?? err;
+    throw classifyPgError(err) ?? classifyPgPermissionError(err) ?? err;
   }
 }
 
