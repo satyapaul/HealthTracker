@@ -213,6 +213,38 @@ describe('GET /hospitals — forPatient', () => {
     expect(denied.statusCode).toBe(403);
   });
 
+  it("an assigned NON-primary doctor gets Virtual + the primary doctor's active affiliations (open item E)", async () => {
+    const b = makeBundle();
+    b.db.addHospital(hospital('h-a', 'Alpha Hospital'));
+    b.db.primaryDoctor.set('p1', 'dPrimary');
+    b.db.affiliate('dPrimary', 'h-a');
+    b.db.assign('dAssigned', 'p1');
+    const res = await route(
+      b.deps,
+      req({
+        method: 'GET',
+        path: '/hospitals',
+        principal: doctor('dAssigned'),
+        query: { forPatient: 'p1' },
+      })
+    );
+    expect(res.statusCode).toBe(200);
+    const list = (parse(res.body).data as { hospitals: { id: string }[] }).hospitals;
+    expect(list.map((h) => h.id)).toEqual([VIRTUAL_ID, 'h-a']);
+  });
+  it("an unassigned doctor cannot read the primary doctor's affiliations (modelled RLS)", async () => {
+    const b = makeBundle();
+    b.db.addHospital(hospital('h-a', 'Alpha Hospital'));
+    b.db.primaryDoctor.set('p1', 'dPrimary');
+    b.db.affiliate('dPrimary', 'h-a');
+    b.db.assign('dAssigned', 'p1');
+    await b.db.setSessionContext({ userId: 'dOther', role: 'doctor' });
+    expect(await b.db.listActiveAffiliatedHospitals('dPrimary')).toEqual([]);
+    await b.db.setSessionContext({ userId: 'dAssigned', role: 'doctor' });
+    expect((await b.db.listActiveAffiliatedHospitals('dPrimary')).map((h) => h.id)).toEqual([
+      'h-a',
+    ]);
+  });
   it('admin may request any patient; Virtual-only when no primary doctor', async () => {
     const b = makeBundle();
     const res = await route(

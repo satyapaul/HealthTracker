@@ -58,8 +58,31 @@ export class FakeDb implements DbPort, HospitalRepository {
   async transaction<T>(fn: (repo: HospitalRepository) => Promise<T>): Promise<T> {
     return fn(this);
   }
-  async setSessionContext(_ctx: SessionContext): Promise<void> {
-    /* no-op */
+  /** Last applied session context; drives the modelled RLS on affiliations. */
+  public ctx: SessionContext | null = null;
+  async setSessionContext(ctx: SessionContext): Promise<void> {
+    this.ctx = ctx;
+  }
+  /**
+   * Models hospital_doctor_affiliations RLS (V8 hda_doctor_select, V14
+   * hda_patient_select, V22 hda_assigned_doctor_select, hda_admin_all): may the
+   * current session read the ACTIVE affiliations of `doctorId`?
+   */
+  private canReadAffiliationsOf(doctorId: string): boolean {
+    const c = this.ctx;
+    if (!c) return true; // no context applied: not modelled
+    if (c.role === 'admin') return true;
+    if (c.role === 'doctor') {
+      if (c.userId === doctorId) return true;
+      for (const key of this.assignments) {
+        const [assignedDoctor, patientId] = key.split(':');
+        if (assignedDoctor === c.userId && this.primaryDoctor.get(patientId) === doctorId) {
+          return true;
+        }
+      }
+      return false;
+    }
+    return !!c.patientId && this.primaryDoctor.get(c.patientId) === doctorId;
   }
 
   async getVirtualHospital(): Promise<HospitalSummary | null> {
@@ -69,6 +92,7 @@ export class FakeDb implements DbPort, HospitalRepository {
     return this.hospitals.get(id) ?? null;
   }
   async listActiveAffiliatedHospitals(doctorId: string): Promise<HospitalSummary[]> {
+    if (!this.canReadAffiliationsOf(doctorId)) return [];
     const ids = this.affiliations.get(doctorId) ?? new Set<string>();
     return [...ids]
       .map((id) => this.hospitals.get(id))

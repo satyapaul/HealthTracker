@@ -160,7 +160,8 @@ open and unchanged:
    **Resolved in the fourth pass (V20), see "Resolved (fourth pass)" below.**
 4. ~~`fur_doctor_select` shows DRAFT rows to the assigned doctor.~~
    **Resolved in the fourth pass (V21), see "Resolved (fourth pass)" below.**
-5. **An assigned non-primary doctor gets Virtual only** from the hospital picker.
+5. ~~**An assigned non-primary doctor gets Virtual only** from the hospital picker.~~
+   **Resolved in the fourth pass (V22), see "Resolved (fourth pass)" below.**
 
 ## Resolved (fourth pass)
 
@@ -383,6 +384,41 @@ New findings and open points (not changed here):
 - **Existing paths:** a client that relied on `409` for reviewing a draft now gets
   `404`. No harness or web code branches on it. A doctor reaching a draft by id
   (attachments, presign, etc.) gets not-found like an unassigned doctor.
+
+### Item E: assigned non-primary doctor got Virtual only from the picker (V22)
+
+**Chosen:** any doctor in `doctor_patient_assignments` for a patient may read the
+ACTIVE affiliations of that patient's primary doctor, so `GET /hospitals?forPatient=`
+returns Virtual + the primary doctor's active affiliations (what the fake already did).
+
+- **DB (V22, new policy only):** `hda_assigned_doctor_select` on
+  `hospital_doctor_affiliations`: `FOR SELECT`, role `doctor`, `status = 'active'`, and
+  `EXISTS` over `doctor_patient_assignments` joined to `patients` where the caller is
+  assigned and `patients.primary_doctor_id = hospital_doctor_affiliations.doctor_id`.
+  No grant change, no write path. It relies on item A (V18): `primary_doctor_id` is
+  admin-only, so a patient or doctor cannot steer it. An unassigned doctor still sees
+  only their own affiliations.
+- **Tests:** unit (the hospital fake now models the affiliation RLS from the session
+  context; picker for an assigned non-primary doctor; unassigned doctor sees none) and 4
+  integration tests (picker via handler; raw doctor sessions: only active rows,
+  unassigned doctor gets 0 rows, unrelated doctor's rows hidden, UPDATE/DELETE match 0 rows).
+- **Old behavior asserted by a test and changed:** the integration "characterization"
+  test that expected Virtual only for the assigned non-primary doctor now expects
+  Virtual + the primary doctor's active affiliations.
+- **Mutation check:** policy dropped: 2 integration tests fail. Fake's assigned-doctor
+  branch removed: 2 unit tests fail. Both restored.
+  New findings and open points (not changed here):
+- **Wider raw read:** an assigned doctor can now read (via SQL, not any API route)
+  the primary doctor's active `hospital_doctor_affiliations` rows including
+  `role_at_hospital` and `is_primary`, not only hospital ids. Inactive rows stay hidden.
+  `GET /doctors/me/affiliations` is unaffected (filters on the caller's id).
+- **Picker cache** is keyed by source doctor, not caller. Access is checked before the
+  cache, and the content is identical for every authorized caller, so no leak.
+- **Fake vs. real:** the fake filters on `ctx` only when a session context was applied
+  and does not model `status` per row beyond its active-affiliation set. Postgres
+  evaluates the policy per row.
+- **Existing paths:** no API path broke. Only the assigned non-primary doctor's picker
+  result grows.
 
 ## Patient + follow-up repositories on real PostgreSQL (second pass)
 
@@ -610,6 +646,12 @@ the file was restored byte-identical.
   and `fur_doctor_update` now require `status IN ('pending','reviewed')`. Please
   confirm: doctors never see drafts (not even a count), review of a draft changes
   from 409 to 404, and the dashboard hospital filter ignores draft-only engagements.
+
+- **Item E, fourth pass (V22, assigned doctors read the primary doctor's active
+  affiliations):** new SELECT-only policy `hda_assigned_doctor_select`. Please confirm:
+  every assigned doctor (not only co-managing) may see the primary doctor's active
+  affiliations including role text, and that this depends on V18 keeping
+  `primary_doctor_id` admin-only.
 
 ## Not done / out of scope
 

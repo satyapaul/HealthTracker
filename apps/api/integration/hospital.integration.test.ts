@@ -234,10 +234,11 @@ describe('GET /hospitals?forPatient=', () => {
     expect(r.status).toBe(200);
     expect(names(r).slice(1)).toEqual(['AAA Hospital', 'Main Hospital']);
   });
-  it("characterization: an assigned NON-primary doctor gets Virtual only (hda_doctor_select hides the primary doctor's affiliations; the in-memory fake would return them)", async () => {
+  it("an assigned NON-primary doctor gets Virtual + the primary doctor's ACTIVE affiliations (V22 hda_assigned_doctor_select; was Virtual only)", async () => {
     const r = await picker(as.doctor3(), `forPatient=${id.patientA}`);
     expect(r.status).toBe(200);
-    expect(r.json.data.hospitals.map((h: { id: string }) => h.id)).toEqual([VIRTUAL_HOSPITAL_ID]);
+    expect(r.json.data.hospitals[0].id).toBe(VIRTUAL_HOSPITAL_ID);
+    expect(names(r).slice(1)).toEqual(['AAA Hospital', 'Main Hospital']);
   });
   it('an admin may request any patient', async () => {
     const r = await picker(as.admin(), `forPatient=${id.patientA}`);
@@ -246,6 +247,62 @@ describe('GET /hospitals?forPatient=', () => {
   });
 });
 
+describe('V22 hda_assigned_doctor_select (raw postopcare_app sessions)', () => {
+  async function asDoctor<T>(userId: string, sql: string, params: unknown[]): Promise<T[]> {
+    const c = await app.connect();
+    try {
+      await c.query('BEGIN');
+      await c.query(
+        `SELECT set_config('app.current_user_id',$1,true), set_config('app.current_role','doctor',true), set_config('app.current_patient_id','',true)`,
+        [userId]
+      );
+      const { rows } = await c.query(sql, params);
+      await c.query('ROLLBACK');
+      return rows as T[];
+    } finally {
+      c.release();
+    }
+  }
+  const sel = 'SELECT hospital_id, status FROM hospital_doctor_affiliations WHERE doctor_id = $1';
+  it("assigned non-primary doctor sees ONLY the primary doctor's ACTIVE rows (not the inactive one)", async () => {
+    const rows = await asDoctor<{ hospital_id: string; status: string }>(id.doctor3, sel, [
+      id.doctor1,
+    ]);
+    expect(rows.every((r) => r.status === 'active')).toBe(true);
+    expect(rows.map((r) => r.hospital_id).sort()).toEqual(
+      [id.hospFirst, id.hospMain, id.hospInactive].sort()
+    );
+  });
+  it("an unassigned doctor (doctor2) sees none of doctor1's rows, only their own", async () => {
+    expect(await asDoctor(id.doctor2, sel, [id.doctor1])).toHaveLength(0);
+    expect(await asDoctor(id.doctor2, sel, [id.doctor2])).toHaveLength(1);
+  });
+  it("an assigned doctor cannot read an unrelated doctor's rows (doctor3 -> doctor2)", async () => {
+    expect(await asDoctor(id.doctor3, sel, [id.doctor2])).toHaveLength(0);
+  });
+  it('the policy is SELECT-only: assigned doctor cannot insert, update or delete', async () => {
+    const c = await app.connect();
+    try {
+      await c.query('BEGIN');
+      await c.query(
+        `SELECT set_config('app.current_user_id',$1,true), set_config('app.current_role','doctor',true), set_config('app.current_patient_id','',true)`,
+        [id.doctor3]
+      );
+      const upd = await c.query(
+        `UPDATE hospital_doctor_affiliations SET status='inactive' WHERE doctor_id = $1`,
+        [id.doctor1]
+      );
+      const del = await c.query('DELETE FROM hospital_doctor_affiliations WHERE doctor_id = $1', [
+        id.doctor1,
+      ]);
+      expect(upd.rowCount).toBe(0);
+      expect(del.rowCount).toBe(0);
+      await c.query('ROLLBACK');
+    } finally {
+      c.release();
+    }
+  });
+});
 describe('GET /hospitals/{id}', () => {
   it('returns active, inactive and Virtual hospitals to any role; unknown / non-uuid is 404', async () => {
     for (const p of [as.patientA(), as.doctor2(), as.admin()]) {
