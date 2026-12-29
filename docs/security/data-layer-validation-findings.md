@@ -85,14 +85,36 @@ shared environment.
    insert into the core ones, and cannot update/delete existing rows. Not
    covered: the opt-in context can still read `users`/auth tables (open item 3).
 
+4. **Virus-scan release path.** RESOLVED by new migration **V16**. New
+   `chat_release_message(p_message_id)` (`SECURITY DEFINER`, `search_path = public,
+pg_temp`, EXECUTE revoked from PUBLIC and granted to the app role only) sets
+   `is_released = TRUE` on one message, only if it is currently unreleased, has at
+   least one attachment and every attachment is `clean`. A pending or quarantined
+   attachment, a mix, no attachment, an already released message or an unknown id
+   all return `FALSE` and change nothing. It touches only `is_released`. The
+   virus-scan Lambda's DB adapter is not written (out of scope).
+   **Finding from the scan_status investigation (real tests, `integration/chat-release-scan.integration.test.ts`, 16 tests):**
+   the app role could forge a clean scan in two ways.
+   (a) **INSERT:** patient/caregiver could `INSERT` into `attachments` (V7) and
+   `chat_attachments` (V11) with `scan_status = 'clean'`, skipping the scan (and,
+   with the new release function, self-releasing a held chat message). FIXED: a
+   `RESTRICTIVE` INSERT policy on both tables requires `scan_status = 'pending'`.
+   (b) **UPDATE/DELETE:** V2's blanket grant left `postopcare_app` with UPDATE and
+   DELETE on `chat_attachments` (V11 says append-only and grants only SELECT,
+   INSERT; V13 missed it) and UPDATE on `attachments`. Patient and doctor
+   sessions were stopped only because no UPDATE policy exists, so UPDATE touched 0
+   rows. An admin session was NOT stopped: `att_admin_all` / `catt_admin_all` are
+   `FOR ALL`, so an admin could mark any upload `clean` or delete a chat
+   attachment. FIXED: V16 revokes UPDATE on `attachments` and UPDATE, DELETE on
+   `chat_attachments`. No application code updates either table; the scanner is a
+   separate scoped role (V7 header). `attachments` keeps DELETE (not in scope).
+   Side effect to confirm: after V16 nothing running as the app role can change
+   `scan_status`; the future scanner role must be granted this explicitly.
+
 ## Open items needing a decision (not changed)
 
-(Items 1, 4 and 5 moved to "Resolved open items" above; numbering of the rest kept.)
+(Items 1, 2, 4 and 5 moved to "Resolved open items" above; numbering of the rest kept.)
 
-2. **Virus-scan release path.** After V13 the app role cannot `UPDATE
-chat_messages`, which is how the (not yet written) virus-scan adapter would set
-   `is_released = TRUE`. It needs a narrow `SECURITY DEFINER` function that can
-   only release a message whose attachment is `clean`.
 3. **`users` / `auth_identities` / `auth_sessions` / `otp_challenges` have no
    RLS**, so the app role can read every user's phone and email. Probably
    intentional (login reads them before any user context exists), but it widens
@@ -264,7 +286,7 @@ the file was restored byte-identical.
 - Hospital picker's reliance on `hda_patient_select` (V14) and the doctor
   affiliation policies.
 - The characterization findings above (doctor update scope, non-primary doctor).
-- Migration V15 (chat_mark_read authorization) was added; items 2 and 3 may add more.
+- Migrations V15 (chat_mark_read authorization) and V16 (virus-scan release, scan_status guard) were added; item 3 may add more.
 
 ## Sign-off needed (open-items fix)
 
@@ -276,6 +298,14 @@ the file was restored byte-identical.
   opt-in for the unlinked `patient`, caregiver stays strict) was made on the
   user's behalf. Please confirm it and the guard test's allow-list.
 
+- **Item 2 (virus-scan release path, V16):** new `SECURITY DEFINER` function
+  `chat_release_message` (release only when all attachments are clean; callable
+  by any app-role session, which is safe because the state it trusts, `scan_status`,
+  can no longer be forged). Also a security finding that was fixed on the user's
+  behalf: restrictive INSERT policies force `scan_status = 'pending'`, and UPDATE
+  on `attachments` plus UPDATE/DELETE on `chat_attachments` are revoked from the
+  app role (an admin session could previously mark uploads clean). Please confirm
+  the revokes and that the scanner will use its own scoped role.
 - **Item 1 (chat_mark_read authorization, V15):** authorization/RLS change in a
   `SECURITY DEFINER` function. Please review the visibility predicate against
   V11, the decision to reject (not ignore) a mismatched reader id, and the
