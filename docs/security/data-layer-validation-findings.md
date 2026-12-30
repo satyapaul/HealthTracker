@@ -856,7 +856,7 @@ Residual risks: the doctor search is a name directory visible to any active pati
 hospital only); a rejected user keeps a session but the fail-closed gate blocks all PHI tables;
 `user_status_history` rows cannot be deleted, so test runs leave rows behind; the rejection reason is
 free text written by an admin and shown to the applicant, and it is never logged;
-`auth_create_user` is still present and a later migration must drop it after the adapter switch.
+`auth_create_user` was dropped by V34 once the adapter switched to `auth_signup_user`.
 Evidence: `self-onboarding-rls.integration.test.ts`, `self-onboarding-api.integration.test.ts` and
 the Playwright journeys in `e2e/tests/self-signup.spec.ts` (approve and connect, doctor sign-up and
 visibility, reject with reason then re-apply).
@@ -902,8 +902,10 @@ append-only `user_status_history` (triggers also block the superuser), restricti
 relaxes the V18/V26 triggers so a `patient` may edit the header fields and `procedure_hospital_id`
 only while `pending_review` or `rejected` (`primary_doctor_id` stays admin-only). V32 adds the
 SECURITY DEFINER functions; `patient_connect_doctor` switches `app.current_role` to admin for one
-UPDATE inside the function and restores it. `auth_create_user` is still present until the signup
-FEAT switches the adapter to `auth_signup_user`; a later migration must drop it.
+UPDATE inside the function and restores it. V34 drops the legacy `auth_create_user` (V17), which
+created an ACTIVE patient pre-login and so bypassed the admin review; the adapter uses
+`auth_signup_user` (V32), and the V32 comment saying it is not dropped is superseded by V34. The
+`auth_*` function count is now 13.
 V33 adds `patients_patient_status_gate` (RESTRICTIVE): patient/caregiver sessions need status
 `active`, `pending_review` or `rejected` on `patients`; disabled/pending_verification see and write
 nothing, and the patient service mirrors it in the API layer. Triggers on `patients` are only

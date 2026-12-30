@@ -129,7 +129,7 @@ describe('auth_* definer functions are narrow', () => {
       `SELECT proname, pronargs AS nargs, proretset AS retset FROM pg_proc
         WHERE proname LIKE 'auth\\_%' AND pronamespace = 'public'::regnamespace`
     );
-    expect(r.length).toBe(14); // V32 added auth_signup_user
+    expect(r.length).toBe(13); // V32 added auth_signup_user, V34 dropped auth_create_user
     for (const f of r) expect(f.nargs).toBeGreaterThan(0);
     // Every set-returning lookup filters on an exact key; none accepts a pattern/list argument.
     const argTypes = await rows<{ t: string }>(
@@ -157,18 +157,37 @@ describe('auth_* definer functions are narrow', () => {
       expect(f.pub).toBe(false);
     }
   });
-  it('auth_create_user always creates an active patient', async () => {
-    const newId = randomUUID();
-    const e = `auth-rls-new-${run}@example.test`;
-    try {
-      const r = await app.query('SELECT * FROM auth_create_user($1, $2, $3, NULL)', [
-        newId,
+  it('auth_create_user no longer exists; auth_signup_user creates a pending user', async () => {
+    const gone = await rows<{ n: number }>(
+      admin,
+      `SELECT count(*)::int AS n FROM pg_proc
+        WHERE proname = 'auth_create_user' AND pronamespace = 'public'::regnamespace`
+    );
+    expect(gone[0].n).toBe(0);
+    await expect(
+      app.query('SELECT * FROM auth_create_user($1, $2, $3, NULL)', [
+        randomUUID(),
         'N',
-        e,
+        `auth-rls-gone-${run}@example.test`,
+      ])
+    ).rejects.toMatchObject({ code: '42883' });
+    const newId = randomUUID();
+    try {
+      const r = await app.query('SELECT * FROM auth_signup_user($1, $2, $3, $4, NULL)', [
+        newId,
+        'patient',
+        'N',
+        `auth-rls-new-${run}@example.test`,
       ]);
-      expect([r.rows[0].role, r.rows[0].status]).toEqual(['patient', 'active']);
+      expect([r.rows[0].role, r.rows[0].status]).toEqual(['patient', 'pending_review']);
     } finally {
-      await admin.query('DELETE FROM users WHERE id = $1', [newId]);
+      await admin
+        .query(
+          'DELETE FROM patients WHERE id = (SELECT linked_patient_id FROM users WHERE id = $1)',
+          [newId]
+        )
+        .catch(() => undefined);
+      await admin.query('DELETE FROM users WHERE id = $1', [newId]).catch(() => undefined);
     }
   });
   it("auth_revoke_sessions refuses another user's id and works for the session user", async () => {
