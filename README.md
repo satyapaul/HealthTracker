@@ -110,6 +110,15 @@ See [`db/README.md`](./db/README.md) and the first-run findings in
 [`docs/security/data-layer-validation-findings.md`](./docs/security/data-layer-validation-findings.md).
 Only the auth domain has real adapters so far; the other domains still use fakes.
 
+### Self sign-up and admin approval
+
+Patients and doctors can sign up themselves with a phone OTP. New accounts are `pending_review`
+and see only an application screen until an admin approves them in the review queue
+(`/admin/review`); a rejection carries a reason and the applicant can fix their details and
+re-apply. Approved patients search for a doctor by name and connect. The migrations are V30-V32,
+`SIGNUP_MAX_PER_HOUR` caps new accounts per hour, and the setup is described in
+[`docs/local-stack.md`](./docs/local-stack.md).
+
 ### Running the demo
 
 A single Node process can serve the built SPA plus a **seeded in-memory API**

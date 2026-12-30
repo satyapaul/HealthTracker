@@ -29,14 +29,15 @@ PORT=8098 npm run stack
 
 Environment (defaults shown; override as needed):
 
-| Variable       | Default                                                                 | Purpose                                                                                                                          |
-| -------------- | ----------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `DATABASE_URL` | `postgres://postopcare_app:local-dev-only@localhost:5432/postopcare`    | App connection. Must be the non-privileged `postopcare_app` role; the server refuses to start otherwise.                         |
-| `PG_ADMIN_URL` | `postgres://postopcare_master:local-dev-only@localhost:5432/postopcare` | Superuser. Used only by the seed and by the local virus-scan status writes (the app role cannot UPDATE `attachments` since V16). |
-| `REDIS_URL`    | `redis://localhost:6379`                                                | Sessions, OTP, rate limits, upload intents.                                                                                      |
-| `STORAGE_DIR`  | `.local-storage`                                                        | Uploaded files. Quarantined files go to `<STORAGE_DIR>-quarantine`.                                                              |
-| `PORT`         | `8080`                                                                  | HTTP port.                                                                                                                       |
-| `CORS_ORIGINS` | `http://localhost:5173`                                                 | Allowed cross-origin callers (Vite dev). No wildcard.                                                                            |
+| Variable              | Default                                                                 | Purpose                                                                                                                           |
+| --------------------- | ----------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `DATABASE_URL`        | `postgres://postopcare_app:local-dev-only@localhost:5432/postopcare`    | App connection. Must be the non-privileged `postopcare_app` role; the server refuses to start otherwise.                          |
+| `PG_ADMIN_URL`        | `postgres://postopcare_master:local-dev-only@localhost:5432/postopcare` | Superuser. Used only by the seed and by the local virus-scan status writes (the app role cannot UPDATE `attachments` since V16).  |
+| `REDIS_URL`           | `redis://localhost:6379`                                                | Sessions, OTP, rate limits, upload intents.                                                                                       |
+| `STORAGE_DIR`         | `.local-storage`                                                        | Uploaded files. Quarantined files go to `<STORAGE_DIR>-quarantine`.                                                               |
+| `PORT`                | `8080`                                                                  | HTTP port.                                                                                                                        |
+| `SIGNUP_MAX_PER_HOUR` | `30`                                                                    | Cap on NEW accounts created per hour through self sign-up (429 `RATE_LIMITED` when exceeded; existing accounts can still log in). |
+| `CORS_ORIGINS`        | `http://localhost:5173`                                                 | Allowed cross-origin callers (Vite dev). No wildcard.                                                                             |
 
 ## Seeded accounts
 
@@ -75,6 +76,28 @@ SMS/WhatsApp/email delivery, Google/X OAuth, Secrets Manager, S3 (replaced by th
 filesystem), ClamAV (replaced by the EICAR check), DynamoDB, API Gateway WebSocket
 (replaced by SSE), and the SQS channel queues.
 
+## Self sign-up and review queue
+
+New users sign up on the welcome screen by choosing "I am a patient" or "I am a doctor" and
+verifying their phone with an OTP. They land on an application screen (`/#/application`) where
+they fill in their details; every other portal route and the PHI tables stay closed (API 403 and
+RLS) until an admin approves. Admins work the queue at `/#/admin/review` (Pending and Rejected tabs):
+approve, or reject with a required reason that the applicant sees and can fix before re-applying
+(5 re-applies per 24h). After approval a patient finds a doctor by name at `/#/app/find-doctor` and
+connects. Seeded and admin-created accounts are unaffected (they stay `active`).
+
+Self-onboarding needs migrations V30-V32. Apply them to the shared dev database with the flyway
+docker command (not `npm run db:migrate`, which belongs to another compose project):
+
+```sh
+NET=$(docker inspect postopcare-postgres --format '{{range $k,$v := .NetworkSettings.Networks}}{{$k}}{{end}}')
+docker run --rm --network "$NET" -v "$PWD/db/sql:/flyway/sql:ro" \
+  -v "$PWD/db/flyway.conf:/flyway/conf/flyway.conf:ro" \
+  -e FLYWAY_URL=jdbc:postgresql://postopcare-postgres:5432/postopcare \
+  -e FLYWAY_USER=postopcare_master -e FLYWAY_PASSWORD=local-dev-only \
+  flyway/flyway:10 -configFiles=/flyway/conf/flyway.conf migrate
+```
+
 ## End-to-end tests (Playwright)
 
 ```sh
@@ -84,11 +107,13 @@ npm run test:e2e
 ```
 
 Playwright (`e2e/`) starts `npm run stack` itself on port 8099 (it never reuses a
-running server) with `OTP_SEND_MAX_PER_HOUR=1000`, so Postgres and Redis must be
+running server) with `OTP_SEND_MAX_PER_HOUR=1000` and `SIGNUP_MAX_PER_HOUR=1000`, so Postgres and Redis must be
 up and migrated as described above. The serial spec `e2e/tests/stage1.spec.ts`
 onboards a patient with a unique phone and record number per run, then covers
 patient submit + upload, doctor review/prescribe/reply, the patient response,
-chat both ways and notifications. Test output goes to `e2e/test-results/`.
+chat both ways and notifications. `e2e/tests/self-signup.spec.ts` covers the self sign-up
+journeys: patient sign-up, approval, find and connect a doctor, submit a row; doctor sign-up,
+approval and seeing a connected patient; reject with a reason, edit and re-apply. Test output goes to `e2e/test-results/`.
 
 ## Demo videos
 

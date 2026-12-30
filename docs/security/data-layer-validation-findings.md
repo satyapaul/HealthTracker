@@ -826,6 +826,50 @@ All violations raise SQLSTATE 42501 (-> DbPermissionError -> 403 where an API pa
   sender_role/is_released unpinned, doctor sender_role unpinned, `WITH CHECK (true)`,
   attachments old form, catt old form): each time 1 integration test failed. All restored.
 
+## Self-onboarding with admin approval (V30-V32)
+
+Patients and doctors now sign up themselves (phone OTP, `signupRole` `patient` or `doctor`) and an
+admin approves or rejects them in a review queue. The decisions below were taken on the user's
+behalf and need human confirmation.
+
+- **D1. Connecting to a searched doctor links immediately, no doctor acceptance.** Both sides are
+  already admin-vetted, and the patient starting the link is the consent that exposes the chart to
+  that doctor. An acceptance step would need a request table, a doctor inbox and notifications that
+  were not requested. Guard rails: one primary doctor only (a second connect is 409 `CONFLICT`, via
+  23505 `patient_primary_doctor_set`); the doctor must be active with an active affiliation;
+  `patient_connect_doctor` inserts `doctor_patient_assignments` and sets `patients.primary_doctor_id`
+  so every existing doctor RLS policy applies unchanged. Several doctors per patient stay possible
+  because the assignments table holds N rows.
+- **D2. Doctor choice happens after approval only.** A pending patient cannot see doctors, so
+  search and connect need an active account. The review queue checks eligibility (profile, hospital,
+  phone), not the doctor choice.
+- **D3. Duplicates and rate limits.** Same phone cannot duplicate (`UNIQUE (provider,
+provider_subject)`). Same MAX ID is 409 `CONFLICT` (`field: maxId`). The queue flags soft
+  duplicates (same name and operation date, or same name and hospital for doctors) but never
+  blocks. New-account creation is capped per hour (`SIGNUP_MAX_PER_HOUR`, default 30, 429), re-apply
+  is capped at 5 per 24h per user, and doctor search needs 2 or more characters and returns at most
+  20 rows.
+- **D4. Existing users stay `active`.** No data migration of `users.status`. V31 only backfills one
+  baseline `user_status_history` row per existing user.
+
+Residual risks: the doctor search is a name directory visible to any active patient (name and
+hospital only); a rejected user keeps a session but the fail-closed gate blocks all PHI tables;
+`user_status_history` rows cannot be deleted, so test runs leave rows behind; the rejection reason is
+free text written by an admin and shown to the applicant, and it is never logged;
+`auth_create_user` is still present and a later migration must drop it after the adapter switch.
+Evidence: `self-onboarding-rls.integration.test.ts`, `self-onboarding-api.integration.test.ts` and
+the Playwright journeys in `e2e/tests/self-signup.spec.ts` (approve and connect, doctor sign-up and
+visibility, reject with reason then re-apply).
+
+Human sign-off needed (auth/RLS/PHI), all part of this feature: V30 (new `user_status` values),
+V31 (`user_status_history`, restrictive `*_active_gate` policies, doctor gate on `patients`, relaxed
+V18/V26 header triggers for `pending_review` and `rejected` patients), V32 (SECURITY DEFINER
+functions `auth_signup_user`, `onboarding_*`, `doctor_submit_profile`, `admin_list_review_queue`,
+`admin_review_user`, `patient_search_doctors`, `patient_connect_doctor`, and the temporary role switch
+inside `patient_connect_doctor`), `assertAccountActive` and the account-status gate in the followup,
+dose, chat, milestone and patient adapters, the `signupRole` input on `POST /auth/otp/verify`, the
+placeholder chart created at signup, and decisions D1 to D4.
+
 ## Not done / out of scope
 
 - **Stage 1 (local real stack, `npm run stack`):** the auth, patient, followup, dose,
@@ -842,6 +886,8 @@ All violations raise SQLSTATE 42501 (-> DbPermissionError -> 403 where an API pa
   grants), V28 (SECURITY DEFINER admin functions), the 403 error mapping change,
   real-stack session resolution from Redis, the local OTP switch, and the
   care-team read that reuses the V29 definer function.
+  Self-onboarding (V30-V32, status gate, signup role, definer functions) is listed in full in
+  the section above.
 - The audit writer (DynamoDB) and secrets provider are still stubs; the
   integration test substitutes an in-memory audit sink.
 - In a deployed Lambda the real adapters activate only when `DATABASE_URL` /
