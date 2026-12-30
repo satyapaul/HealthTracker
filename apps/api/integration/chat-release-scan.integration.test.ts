@@ -80,7 +80,7 @@ beforeAll(async () => {
   ];
   for (const [uid, role] of users) {
     await admin.query(
-      `INSERT INTO users (id, role, display_name, email) VALUES ($1,$2::user_role,'Test',$3)`,
+      `INSERT INTO users (id, role, display_name, email, status) VALUES ($1,$2::user_role,'Test',$3,'active')`,
       [uid, role, `${uid}@release-scan-test.invalid`]
     );
   }

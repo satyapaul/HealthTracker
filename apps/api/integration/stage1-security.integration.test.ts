@@ -113,9 +113,9 @@ beforeAll(async () => {
   });
   const users = [id.adminUser, id.doctor1, id.doctor2, id.patientUserA];
   await admin.query(
-    `INSERT INTO users (id, role, display_name, email) VALUES
-       ($1,'admin','S1 Admin',$5), ($2,'doctor','S1 Doctor 1',$6),
-       ($3,'doctor','S1 Doctor 2',$7), ($4,'patient','S1 PU A',$8)`,
+    `INSERT INTO users (id, role, display_name, email, status) VALUES
+       ($1,'admin','S1 Admin',$5,'active'), ($2,'doctor','S1 Doctor 1',$6,'active'),
+       ($3,'doctor','S1 Doctor 2',$7,'active'), ($4,'patient','S1 PU A',$8,'active')`,
     [...users, ...users.map((u) => `${run}-${u.slice(0, 8)}@s1-it.invalid`)]
   );
   await admin.query(

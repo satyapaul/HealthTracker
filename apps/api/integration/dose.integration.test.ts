@@ -179,9 +179,9 @@ beforeAll(async () => {
     id.patientUserC,
   ];
   await admin.query(
-    `INSERT INTO users (id, role, display_name, email) VALUES
-       ($1,'admin','IT Admin',$7), ($2,'doctor','IT Doctor 1',$8), ($3,'doctor','IT Doctor 2',$9),
-       ($4,'patient','IT PU A',$10), ($5,'patient','IT PU B',$11), ($6,'patient','IT PU C',$12)`,
+    `INSERT INTO users (id, role, display_name, email, status) VALUES
+       ($1,'admin','IT Admin',$7,'active'), ($2,'doctor','IT Doctor 1',$8,'active'), ($3,'doctor','IT Doctor 2',$9,'active'),
+       ($4,'patient','IT PU A',$10,'active'), ($5,'patient','IT PU B',$11,'active'), ($6,'patient','IT PU C',$12,'active')`,
     [...users, ...users.map((u) => email(`${run}-${u.slice(0, 8)}`))]
   );
   await admin.query(

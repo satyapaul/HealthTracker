@@ -19,8 +19,8 @@ beforeAll(async () => {
   admin = makeAdminPool();
   app = makeAppPool();
   await admin.query(
-    `INSERT INTO users (id, role, display_name, email, phone_number) VALUES
-       ($1,'doctor','A',$3,NULL), ($2,'doctor','B',$4,$5)`,
+    `INSERT INTO users (id, role, display_name, email, phone_number, status) VALUES
+       ($1,'doctor','A',$3,NULL,'active'), ($2,'doctor','B',$4,$5,'active')`,
     [id.a, id.b, emailA, emailB, phoneB]
   );
   await admin.query(
@@ -129,7 +129,7 @@ describe('auth_* definer functions are narrow', () => {
       `SELECT proname, pronargs AS nargs, proretset AS retset FROM pg_proc
         WHERE proname LIKE 'auth\\_%' AND pronamespace = 'public'::regnamespace`
     );
-    expect(r.length).toBe(13);
+    expect(r.length).toBe(14); // V32 added auth_signup_user
     for (const f of r) expect(f.nargs).toBeGreaterThan(0);
     // Every set-returning lookup filters on an exact key; none accepts a pattern/list argument.
     const argTypes = await rows<{ t: string }>(

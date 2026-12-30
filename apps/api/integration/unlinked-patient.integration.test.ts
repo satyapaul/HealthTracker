@@ -43,8 +43,8 @@ beforeAll(async () => {
     patientId: null,
   });
   await admin.query(
-    `INSERT INTO users (id, role, display_name, email) VALUES
-       ($1,'patient','Unlinked User',$3), ($2,'patient','Other User',$4)`,
+    `INSERT INTO users (id, role, display_name, email, status) VALUES
+       ($1,'patient','Unlinked User',$3,'active'), ($2,'patient','Other User',$4,'active')`,
     [id.newUser, id.otherUser, `${id.newUser}@unlinked.invalid`, `${id.otherUser}@unlinked.invalid`]
   );
   await admin.query(`INSERT INTO patients (id, name, max_id) VALUES ($1,'Some Patient',$2)`, [

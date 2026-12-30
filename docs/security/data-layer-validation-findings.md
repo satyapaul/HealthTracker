@@ -846,3 +846,16 @@ All violations raise SQLSTATE 42501 (-> DbPermissionError -> 403 where an API pa
   integration test substitutes an in-memory audit sink.
 - In a deployed Lambda the real adapters activate only when `DATABASE_URL` /
   `REDIS_URL` are set. Resolving DB credentials from Secrets Manager is not done.
+
+**Self-onboarding, FEAT-001 (V30-V32) - needs human sign-off (auth/RLS).** Decisions taken on the
+user's behalf: D1 connecting to a searched doctor links immediately (one primary doctor, second
+connect is 23505 `patient_primary_doctor_set`); D2 doctor choice only after admin approval; D3 soft
+duplicate flag, MAX ID uniqueness and rate limits; D4 existing users stay `active`. V31 adds the
+append-only `user_status_history` (triggers also block the superuser), restrictive
+`*_active_gate` policies on the PHI tables (fail-closed), a doctor-only gate on `patients`, and
+relaxes the V18/V26 triggers so a `patient` may edit the header fields and `procedure_hospital_id`
+only while `pending_review` or `rejected` (`primary_doctor_id` stays admin-only). V32 adds the
+SECURITY DEFINER functions; `patient_connect_doctor` switches `app.current_role` to admin for one
+UPDATE inside the function and restores it. `auth_create_user` is still present until the signup
+FEAT switches the adapter to `auth_signup_user`; a later migration must drop it.
+Tests: `apps/api/integration/self-onboarding-rls.integration.test.ts`.

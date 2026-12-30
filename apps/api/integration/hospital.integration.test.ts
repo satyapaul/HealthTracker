@@ -98,7 +98,7 @@ beforeAll(async () => {
   ];
   for (const [uid, role] of users) {
     await admin.query(
-      `INSERT INTO users (id, role, display_name, email) VALUES ($1,$2,'HS IT',$3)`,
+      `INSERT INTO users (id, role, display_name, email, status) VALUES ($1,$2,'HS IT',$3,'active')`,
       [uid, role, `${run}-${uid.slice(0, 8)}@hospital-it.invalid`]
     );
   }
