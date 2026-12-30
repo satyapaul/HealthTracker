@@ -17,6 +17,7 @@ import { AppError } from '../envelope';
 import type { PatientDeps } from '../deps';
 import type { Principal } from '../http';
 import type {
+  CareTeamMember,
   NewPatientInput,
   PatientRecord,
   PatientUpdateInput,
@@ -395,4 +396,35 @@ export async function updatePatient(
   });
 
   return record;
+}
+
+/**
+ * Care team of a chart (primary + assigned doctors). Visible to the patient's
+ * own login, assigned doctors and admins; anyone else gets NOT_FOUND (RLS hides
+ * the chart, and the DB function re-checks the caller).
+ */
+export async function getCareTeam(
+  deps: PatientDeps,
+  principal: Principal,
+  patientId: string
+): Promise<CareTeamMember[]> {
+  const ctx = sessionContextFor(principal);
+  const team = await deps.db
+    .transaction(async (repo) => {
+      await repo.setSessionContext(ctx);
+      const chart = await repo.findPatientById(patientId);
+      if (!chart) return null;
+      return repo.listCareTeam(patientId);
+    })
+    .catch(mapConstraintError);
+  if (team === null) {
+    throw new AppError('NOT_FOUND', 'Patient chart not found');
+  }
+  deps.logger.info('patient.careteam.read', {
+    patientId,
+    actorRole: principal.role,
+    userId: principal.userId,
+    count: team.length,
+  });
+  return team;
 }

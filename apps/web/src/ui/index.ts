@@ -10,3 +10,4 @@ export { BottomSheet } from './BottomSheet';
 export type { BottomSheetProps } from './BottomSheet';
 export { PatientShell } from './PatientShell';
 export * from './icons';
+export { NotificationBell, notificationRoute } from './NotificationBell';

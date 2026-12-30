@@ -29,6 +29,7 @@ function notWiredDb(): DbPort {
         updatePatient: async () => fail(),
         listPatients: async () => fail(),
         listDoctorDashboard: async () => fail(),
+        listCareTeam: async () => fail(),
       };
       return fn(repo);
     },

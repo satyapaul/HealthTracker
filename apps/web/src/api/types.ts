@@ -19,6 +19,7 @@ export interface PatientChart {
   contactEmail: string | null;
   phoneNumber: string | null;
   whatsappNumber: string | null;
+  reminderOptOut?: boolean;
   procedureHospitalId: string | null;
   defaultFollowupHospitalId: string | null;
   primaryDoctorId: string | null;
@@ -80,4 +81,63 @@ export interface HospitalSummary {
   status: string;
   /** The picker pins the Virtual Hospital to the top. */
   pinned?: boolean;
+}
+
+export interface Attachment {
+  id: string;
+  followUpRowId: string;
+  originalFilename: string;
+  mimeType: string;
+  fileSizeBytes: number | null;
+  scanStatus: 'pending' | 'clean' | 'quarantined';
+  createdAt: string;
+}
+
+export interface CareTeamMember {
+  doctorId: string;
+  isPrimary: boolean;
+}
+
+export interface ChatThreadInfo {
+  id: string;
+  patientId: string;
+  threadType: 'patient_care_team' | 'doctor_internal_consult';
+  createdAt: string;
+}
+
+export interface ChatMessage {
+  id: string;
+  threadId: string;
+  senderUserId: string | null;
+  senderRole: 'patient' | 'caregiver' | 'doctor' | 'system';
+  body: string | null;
+  urgencyFlag: 'routine_query' | 'symptom_concern';
+  linkedFollowUpRowId: string | null;
+  createdAt: string;
+}
+
+export interface NotificationItem {
+  id: string;
+  eventType: string;
+  payload: Record<string, unknown>;
+  readAt: string | null;
+  createdAt: string;
+}
+
+export interface DoctorAccount {
+  id: string;
+  displayName: string;
+  email: string | null;
+  phoneNumber: string | null;
+  status: string;
+  createdAt?: string;
+}
+
+export interface HospitalRecord {
+  id: string;
+  hospitalCode: string;
+  hospitalName: string;
+  hospitalType: string;
+  city: string | null;
+  status: 'active' | 'inactive';
 }

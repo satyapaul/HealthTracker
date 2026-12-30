@@ -271,7 +271,7 @@ export async function startRealStack(
   ): Promise<void> {
     if (status < 200 || status >= 300 || !session) return;
     const submit = /^\/followup\/rows\/([^/]+)\/submit$/.exec(pathname);
-    if (method === 'POST' && submit && session.patientId) {
+    if ((method === 'POST' || method === 'PUT') && submit && session.patientId) {
       await publish(
         'FOLLOWUP_SUBMITTED',
         session.patientId,
@@ -281,7 +281,7 @@ export async function startRealStack(
       return;
     }
     const review = /^\/followup\/rows\/([^/]+)\/response$/.exec(pathname);
-    if (method === 'POST' && review) {
+    if ((method === 'POST' || method === 'PUT') && review) {
       const rowId = decodeURIComponent(review[1]);
       const patientId = await patientIdForRow(rowId);
       if (patientId) await publish('DOCTOR_RESPONDED', patientId, session.userId, rowId);

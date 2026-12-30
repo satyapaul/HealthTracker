@@ -7,6 +7,7 @@ import type { PatientDeps } from './deps';
 import type { PatientRequest } from './http';
 import { AppError, respondError, type HttpResponse } from './envelope';
 import { handleCreatePatient } from './handlers/create-patient';
+import { handleGetCareTeam } from './handlers/get-care-team';
 import { handleGetPatient } from './handlers/get-patient';
 import { handleListPatients } from './handlers/list-patients';
 import { handleUpdatePatient } from './handlers/update-patient';
@@ -36,6 +37,12 @@ function resolve(
     return null;
   }
 
+  const careTeamMatch = /^\/patients\/([^/]+)\/care-team$/.exec(p);
+  if (careTeamMatch) {
+    const id = decodeURIComponent(careTeamMatch[1]);
+    if (m === 'GET') return { handler: handleGetCareTeam, pathParams: { id } };
+    return null;
+  }
   const itemMatch = /^\/patients\/([^/]+)$/.exec(p);
   if (itemMatch) {
     const id = decodeURIComponent(itemMatch[1]);

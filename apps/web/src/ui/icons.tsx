@@ -128,3 +128,11 @@ export const CheckCircleIcon = (p: IconProps) =>
     </>,
     p
   );
+export const BellIcon = (p: IconProps) =>
+  svg(
+    <>
+      <path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4l2-2Z" />
+      <path d="M10 21h4" />
+    </>,
+    p
+  );

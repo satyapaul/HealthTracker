@@ -132,6 +132,11 @@ export interface PatientRepository {
    * engagement at that hospital are returned.
    */
   listDoctorDashboard(hospitalId: string | null): Promise<DashboardPatientRecord[]>;
+  /**
+   * Doctors on a patient's care team (primary + assigned), primary first. Backed
+   * by the V29 `care_team_user_ids` definer function, which authorizes the caller.
+   */
+  listCareTeam(patientId: string): Promise<CareTeamMember[]>;
 }
 
 /**
@@ -142,6 +147,12 @@ export interface DashboardPatientRecord {
   patient: PatientRecord;
   pendingSubmissionCount: number;
   hasPending: boolean;
+}
+
+/** A doctor on a patient's care team. Names are not exposed (users RLS is self-only). */
+export interface CareTeamMember {
+  doctorId: string;
+  isPrimary: boolean;
 }
 
 /** DB port entrypoint: run work inside a single transaction. */

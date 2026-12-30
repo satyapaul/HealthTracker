@@ -23,6 +23,7 @@ import {
   type PoolClient,
 } from '@postopcare/common';
 import type {
+  CareTeamMember,
   DashboardPatientRecord,
   DbPort,
   NewPatientInput,
@@ -265,6 +266,21 @@ class PgPatientRepository implements PatientRepository {
       pendingSubmissionCount: r.pending,
       hasPending: r.pending > 0,
     }));
+  }
+
+  async listCareTeam(patientId: string): Promise<CareTeamMember[]> {
+    if (!isUuid(patientId)) return [];
+    const { rows } = await guarded(() =>
+      this.client.query<{ user_id: string; is_primary: boolean }>(
+        `SELECT c.user_id,
+                (c.user_id = (SELECT p.primary_doctor_id FROM patients p WHERE p.id = $1)) AS is_primary
+           FROM care_team_user_ids($1::uuid) c
+          WHERE c.role = 'doctor'
+          ORDER BY is_primary DESC, c.user_id`,
+        [patientId]
+      )
+    );
+    return rows.map((r) => ({ doctorId: r.user_id, isPrimary: r.is_primary === true }));
   }
 }
 

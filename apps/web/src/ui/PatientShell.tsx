@@ -3,6 +3,7 @@ import { NavLink, useNavigate } from 'react-router-dom';
 import { HomeIcon, ChartIcon, ChatIcon, CareTeamIcon, ProfileIcon, type IconProps } from './icons';
 import { branding, brandMonogram } from '../config/branding';
 import { clearSession } from '../api/session';
+import { NotificationBell } from './NotificationBell';
 
 interface Tab {
   to: string;
@@ -30,7 +31,12 @@ export function PatientShell({ children }: { children: ReactNode }) {
     <div className="patient-shell">
       <DesktopSidebar />
       <div className="patient-shell__inner">
-        <main className="patient-shell__main">{children}</main>
+        <main className="patient-shell__main">
+          <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+            <NotificationBell role="patient" />
+          </div>
+          {children}
+        </main>
         <BottomNav />
       </div>
     </div>

@@ -551,3 +551,28 @@ describe('V18: primary_doctor_id / procedure_hospital_id are admin-only', () => 
     expect(r.rowCount).toBe(1);
   });
 });
+describe('GET /patients/{id}/care-team', () => {
+  beforeAll(async () => {
+    // care_team_user_ids returns active accounts only.
+    await admin.query(`UPDATE users SET status = 'active' WHERE id = $1`, [id.doctor1]);
+  });
+  it('returns the primary doctor to the patient, the assigned doctor, and admin', async () => {
+    const patientView = await call('GET', `/patients/${id.patientA}/care-team`, as.patientA());
+    expect(patientView.status).toBe(200);
+    expect(patientView.json.data.doctors).toEqual([{ doctorId: id.doctor1, isPrimary: true }]);
+    const doctorView = await call('GET', `/patients/${id.patientA}/care-team`, as.doctor1());
+    expect(doctorView.json.data.doctors).toEqual([{ doctorId: id.doctor1, isPrimary: true }]);
+    const adminView = await call('GET', `/patients/${id.patientA}/care-team`, as.admin());
+    expect(adminView.status).toBe(200);
+  });
+  it('is a 404 for another patient and for an unassigned doctor', async () => {
+    const otherPatient = await call('GET', `/patients/${id.patientA}/care-team`, {
+      userId: id.patientUserB,
+      role: 'patient',
+      patientId: id.patientB,
+    });
+    expect(otherPatient.status).toBe(404);
+    const unassigned = await call('GET', `/patients/${id.patientA}/care-team`, as.doctor2());
+    expect(unassigned.status).toBe(404);
+  });
+});

@@ -2,12 +2,21 @@
  * Thin, typed endpoint wrappers over the API client. One function per backend
  * route the SPA calls; keeps components free of path/shape details.
  */
-import { api } from './client';
+import { api, ApiError } from './client';
+import { getSessionToken } from './session';
+import { runtimeConfig } from '../config/runtime';
 import type {
+  Attachment,
+  CareTeamMember,
+  ChatMessage,
+  ChatThreadInfo,
+  DoctorAccount,
   DoctorResponse,
   DoseChange,
   FollowUpRow,
+  HospitalRecord,
   HospitalSummary,
+  NotificationItem,
   PatientChart,
 } from './types';
 
@@ -58,7 +67,21 @@ export type OAuthProvider = 'google' | 'x' | 'facebook';
 export const patientApi = {
   getChart: (patientId: string) => api.get<PatientChart>(`/patients/${patientId}`),
   listRows: () => api.get<{ rows: FollowUpRow[] }>('/followup/rows'),
+  /** Doctors on the patient's care team (primary first). */
+  getCareTeam: (patientId: string) =>
+    api.get<{ doctors: CareTeamMember[] }>(`/patients/${patientId}/care-team`),
+  /** Patient/caregiver-editable contact + reminder fields only. */
+  updateProfile: (patientId: string, body: ProfileUpdateBody) =>
+    api.patch<PatientChart>(`/patients/${patientId}`, body),
 };
+/** Fields a patient may change on their own chart (admin-only fields excluded). */
+export interface ProfileUpdateBody {
+  contactEmail?: string;
+  phoneNumber?: string;
+  whatsappNumber?: string;
+  reminderOptOut?: boolean;
+  reminderPreferences?: { smsEnabled: boolean; whatsappEnabled: boolean; timezone: string };
+}
 
 /** Request body for creating a draft follow-up row (POST /followup/rows). */
 export interface CreateFollowUpBody {
@@ -111,4 +134,146 @@ export const hospitalApi = {
   /** Patient picker: the primary doctor's active affiliations + Virtual (pinned). */
   forPatient: (patientId: string) =>
     api.get<{ hospitals: HospitalSummary[] }>('/hospitals', { query: { forPatient: patientId } }),
+};
+
+// ── Lab-report attachments (presign -> PUT -> confirm) ──────────────────────
+export const attachmentApi = {
+  presign: (rowId: string, file: { filename: string; mimeType: string; fileSizeBytes: number }) =>
+    api.post<{ uploadUrl: string; objectKey: string; expiresAt: string }>(
+      `/followup/rows/${rowId}/attachments/presign`,
+      file
+    ),
+  confirm: (rowId: string, objectKey: string, filename: string) =>
+    api.post<{ attachmentId: string; scanStatus: Attachment['scanStatus'] }>(
+      `/followup/rows/${rowId}/attachments/confirm`,
+      { objectKey, filename }
+    ),
+  list: (rowId: string) =>
+    api.get<{ attachments: Attachment[] }>(`/followup/rows/${rowId}/attachments`),
+};
+/** Upload one file to a row: presign, PUT the bytes to the signed URL, confirm. */
+export async function uploadAttachment(rowId: string, file: File) {
+  const mimeType = file.type || 'application/octet-stream';
+  const signed = await attachmentApi.presign(rowId, {
+    filename: file.name,
+    mimeType,
+    fileSizeBytes: file.size,
+  });
+  let put: Response;
+  try {
+    put = await fetch(signed.uploadUrl, {
+      method: 'PUT',
+      headers: { 'Content-Type': mimeType },
+      body: file,
+    });
+  } catch {
+    throw new ApiError('NETWORK_ERROR', 'The file could not be uploaded.', 0);
+  }
+  if (!put.ok) {
+    throw new ApiError('UPLOAD_FAILED', 'The file could not be uploaded.', put.status);
+  }
+  return attachmentApi.confirm(rowId, signed.objectKey, file.name);
+}
+
+// ── Doctor review / prescription (WP 2.3) ───────────────────────────────────
+export interface ReviewBody {
+  doctorPrescribedDoses: Record<string, string>;
+  additionalTests?: string[];
+  additionalMedications?: string;
+  clinicalNotes?: string;
+  nextFollowupIntervalDays?: number;
+  doseChangeReason?: string;
+}
+export const reviewApi = {
+  /** Review a pending row (creates the doctor response + dose changes). */
+  submit: (rowId: string, body: ReviewBody) =>
+    api.put<{ responseId: string; status: 'reviewed' }>(`/followup/rows/${rowId}/response`, body),
+  /** Amend the prescription of an already-reviewed row. */
+  amend: (
+    rowId: string,
+    body: { doctorPrescribedDoses: Record<string, string>; doseChangeReason?: string }
+  ) => api.put<unknown>(`/followup/rows/${rowId}/prescription`, body),
+};
+
+// ── Chat (WP 5.1) ───────────────────────────────────────────────────────────
+export const chatApi = {
+  listThreads: (patientId: string) =>
+    api.get<{ threads: ChatThreadInfo[] }>(`/chat/threads/${patientId}`),
+  listMessages: (threadId: string) =>
+    api.get<{ messages: ChatMessage[] }>(`/chat/threads/${threadId}/messages`),
+  send: (threadId: string, body: string, urgencyFlag?: 'routine_query' | 'symptom_concern') =>
+    api.post<{ messageId: string; createdAt: string; released: boolean }>(
+      `/chat/threads/${threadId}/messages`,
+      { body, urgencyFlag }
+    ),
+  markRead: (threadId: string, messageIds: string[]) =>
+    api.post<unknown>(`/chat/threads/${threadId}/read`, { messageIds }),
+};
+
+// ── Notifications ───────────────────────────────────────────────────────────
+export const notificationApi = {
+  list: () => api.get<{ notifications: NotificationItem[]; unreadCount: number }>('/notifications'),
+  markRead: (id: string) => api.patch<unknown>(`/notifications/${id}/read`),
+};
+
+/**
+ * Subscribe to the server-sent event stream (chat + notification pushes).
+ * Returns an unsubscribe function; a no-op where EventSource is unavailable, in
+ * which case callers rely on their polling fallback.
+ */
+export function subscribeEvents(onEvent: (type: string) => void): () => void {
+  const token = getSessionToken();
+  if (typeof EventSource === 'undefined' || !token) return () => {};
+  const es = new EventSource(
+    `${runtimeConfig.apiBaseUrl}/events?token=${encodeURIComponent(token)}`
+  );
+  const handler = (e: MessageEvent) => onEvent(e.type);
+  for (const t of ['message', 'chat.message', 'chat.read']) {
+    es.addEventListener(t, handler as EventListener);
+  }
+  es.onmessage = handler;
+  return () => es.close();
+}
+
+// ── Admin (Stage 1 onboarding + hospital registry) ──────────────────────────
+export interface NewPatientBody {
+  name: string;
+  ageYears: number;
+  sex: string;
+  maxId: string;
+  dateOfOperation: string;
+  diagnosis: string;
+  histopathology: string;
+  anastomosisType: string;
+  contactEmail: string;
+  procedureHospitalId: string;
+  primaryDoctorId?: string;
+}
+export interface NewHospitalBody {
+  hospitalCode: string;
+  hospitalName: string;
+  hospitalType: string;
+  city?: string;
+}
+export const adminApi = {
+  createPatient: (body: NewPatientBody) => api.post<PatientChart>('/patients', body),
+  linkPatientUser: (patientId: string, phoneNumber: string) =>
+    api.post<{ user: { id: string } }>(`/admin/patients/${patientId}/user`, { phoneNumber }),
+  assignDoctor: (patientId: string, doctorId: string) =>
+    api.post<{ patientId: string; doctorId: string }>(`/admin/patients/${patientId}/assignments`, {
+      doctorId,
+    }),
+  listDoctors: () => api.get<{ doctors: DoctorAccount[] }>('/admin/doctors'),
+  createDoctor: (body: { displayName: string; phoneNumber: string; email?: string }) =>
+    api.post<{ doctor: DoctorAccount }>('/admin/doctors', body),
+  listHospitals: (query?: { search?: string; status?: string }) =>
+    api.get<{ hospitals: HospitalRecord[] }>('/admin/hospitals', { query }),
+  createHospital: (body: NewHospitalBody) =>
+    api.post<{ id: string; hospitalCode: string; status: string }>('/admin/hospitals', body),
+  setHospitalStatus: (id: string, status: 'active' | 'inactive') =>
+    api.patch<{ id: string; status: string }>(`/admin/hospitals/${id}/status`, { status }),
+  addAffiliation: (hospitalId: string, doctorId: string) =>
+    api.post<{ affiliationId: string }>(`/admin/hospitals/${hospitalId}/affiliations`, {
+      doctorId,
+    }),
 };

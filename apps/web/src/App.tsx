@@ -9,7 +9,16 @@ import { SubmitFollowUpPage } from './pages/patient/SubmitFollowUpPage';
 import { FollowUpHistoryPage } from './pages/patient/FollowUpHistoryPage';
 import { ResponseDetailPage } from './pages/patient/ResponseDetailPage';
 import { DoctorDashboardPage } from './pages/doctor/DoctorDashboardPage';
-import { Placeholder } from './pages/Placeholder';
+import { UploadReportPage } from './pages/patient/UploadReportPage';
+import { ChatPage } from './pages/patient/ChatPage';
+import { CareTeamPage } from './pages/patient/CareTeamPage';
+import { ProfilePage } from './pages/patient/ProfilePage';
+import { PostOpOrdersPage } from './pages/doctor/PostOpOrdersPage';
+import { DoctorChatPage } from './pages/doctor/DoctorChatPage';
+import { AdminLayout } from './pages/admin/AdminLayout';
+import { OnboardPatientPage } from './pages/admin/OnboardPatientPage';
+import { DoctorAccountsPage } from './pages/admin/DoctorAccountsPage';
+import { HospitalRegistryPage } from './pages/admin/HospitalRegistryPage';
 
 /**
  * App routes, grouped by portal:
@@ -46,6 +55,14 @@ export function App() {
         }
       />
 
+      <Route
+        path="/app/rows/:rowId/upload"
+        element={
+          <RequireAuth roles={['patient', 'caregiver']}>
+            <UploadReportPage />
+          </RequireAuth>
+        }
+      />
       {/* Patient portal (tab shell) */}
       <Route
         path="/app/*"
@@ -58,6 +75,22 @@ export function App() {
 
       {/* Doctor portal */}
       <Route
+        path="/doctor/patients/:patientId/rows/:rowId"
+        element={
+          <RequireAuth roles={['doctor']}>
+            <PostOpOrdersPage />
+          </RequireAuth>
+        }
+      />
+      <Route
+        path="/doctor/chat"
+        element={
+          <RequireAuth roles={['doctor']}>
+            <DoctorChatPage />
+          </RequireAuth>
+        }
+      />
+      <Route
         path="/doctor/*"
         element={
           <RequireAuth roles={['doctor']}>
@@ -66,19 +99,21 @@ export function App() {
         }
       />
 
-      {/* Admin portal (scaffold) */}
+      {/* Admin portal */}
       <Route
-        path="/admin/*"
+        path="/admin"
         element={
           <RequireAuth roles={['admin']}>
-            <Placeholder
-              title="Admin Console"
-              note="Hospital registry + onboarding — built in a later work package."
-            />
+            <AdminLayout />
           </RequireAuth>
         }
-      />
-
+      >
+        <Route path="onboard" element={<OnboardPatientPage />} />
+        <Route path="doctors" element={<DoctorAccountsPage />} />
+        <Route path="hospitals" element={<HospitalRegistryPage />} />
+        <Route path="*" element={<Navigate to="/admin/onboard" replace />} />
+        <Route index element={<Navigate to="/admin/onboard" replace />} />
+      </Route>
       <Route path="*" element={<RootRedirect />} />
     </Routes>
   );
@@ -97,15 +132,9 @@ function PatientRoutes() {
       <Routes>
         <Route path="home" element={<HomePage />} />
         <Route path="chart" element={<FollowUpHistoryPage />} />
-        <Route path="chat" element={<Placeholder title="Chat" note="Message your care team." />} />
-        <Route
-          path="care-team"
-          element={<Placeholder title="Care Team" note="Your doctors and consultations." />}
-        />
-        <Route
-          path="profile"
-          element={<Placeholder title="Profile" note="Account and preferences." />}
-        />
+        <Route path="chat" element={<ChatPage />} />
+        <Route path="care-team" element={<CareTeamPage />} />
+        <Route path="profile" element={<ProfilePage />} />
         <Route path="*" element={<Navigate to="/app/home" replace />} />
       </Routes>
     </PatientShell>

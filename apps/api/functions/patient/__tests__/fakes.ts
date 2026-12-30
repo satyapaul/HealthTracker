@@ -9,6 +9,7 @@ import type { Clock } from '../ports/clock';
 import type { IdGenerator } from '../ports/ids';
 import type { Logger } from '../logger';
 import type {
+  CareTeamMember,
   DashboardPatientRecord,
   DbPort,
   NewPatientInput,
@@ -191,6 +192,22 @@ export class FakeDb implements DbPort, PatientRepository {
       });
     }
     return out;
+  }
+  /** Care team: primary + assigned doctors of a chart the current context can see. */
+  async listCareTeam(patientId: string): Promise<CareTeamMember[]> {
+    const row = this.rows.get(patientId);
+    if (!row || !this.canSee(row)) return [];
+    const ids = new Set<string>();
+    if (row.primaryDoctorId) ids.add(row.primaryDoctorId);
+    for (const a of this.assignments) {
+      const [doctorId, pid] = a.split(':');
+      if (pid === patientId) ids.add(doctorId);
+    }
+    return [...ids]
+      .map((doctorId) => ({ doctorId, isPrimary: doctorId === row.primaryDoctorId }))
+      .sort(
+        (a, b) => Number(b.isPrimary) - Number(a.isPrimary) || a.doctorId.localeCompare(b.doctorId)
+      );
   }
 }
 

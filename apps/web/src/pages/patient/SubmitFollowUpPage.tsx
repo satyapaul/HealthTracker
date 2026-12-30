@@ -1,8 +1,8 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Button, ArrowRightIcon, CheckCircleIcon } from '../../ui';
 import { useSession } from '../../auth/useSession';
-import { followupApi } from '../../api/endpoints';
+import { followupApi, uploadAttachment } from '../../api/endpoints';
 import { ApiError } from '../../api/client';
 import { HospitalPicker, type HospitalChoice } from '../../features/followup/HospitalPicker';
 import { WizardHeader, type WizardStep } from '../../features/followup/WizardHeader';
@@ -37,6 +37,10 @@ export function SubmitFollowUpPage() {
   const [pickerOpen, setPickerOpen] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Optional lab-report files, uploaded to the draft before it is submitted.
+  const [files, setFiles] = useState<File[]>([]);
+  // A draft from an earlier attempt that failed part-way; reused on retry, not duplicated.
+  const draftIdRef = useRef<string | null>(null);
 
   const patientId = session?.patientId ?? '';
 
@@ -73,8 +77,15 @@ export function SubmitFollowUpPage() {
     }
     setSubmitting(true);
     try {
-      const draft = await followupApi.createDraft(toCreateBody(state));
-      await followupApi.submit(draft.id);
+      if (!draftIdRef.current) {
+        draftIdRef.current = (await followupApi.createDraft(toCreateBody(state))).id;
+      }
+      const rowId = draftIdRef.current;
+      for (const f of [...files]) {
+        await uploadAttachment(rowId, f);
+        setFiles((prev) => prev.filter((x) => x !== f));
+      }
+      await followupApi.submit(rowId);
       navigate('/app/chart', { replace: true });
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Could not submit. Please try again.');
@@ -126,7 +137,26 @@ export function SubmitFollowUpPage() {
             />
           )}
           {step === 3 && (
-            <ReviewStep state={state} onEditLabs={() => setStep(1)} onEditMeds={() => setStep(2)} />
+            <>
+              <ReviewStep
+                state={state}
+                onEditLabs={() => setStep(1)}
+                onEditMeds={() => setStep(2)}
+              />
+              <div style={{ marginTop: '20px' }}>
+                <label htmlFor="wizard-report-files" style={{ fontWeight: 600 }}>
+                  Attach lab reports (optional)
+                </label>
+                <input
+                  id="wizard-report-files"
+                  type="file"
+                  multiple
+                  accept="application/pdf,image/png,image/jpeg"
+                  onChange={(e) => setFiles(Array.from(e.target.files ?? []))}
+                  style={{ display: 'block', marginTop: '8px' }}
+                />
+              </div>
+            </>
           )}
 
           {error && (

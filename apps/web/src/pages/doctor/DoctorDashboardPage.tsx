@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Button, Card, Pill } from '../../ui';
+import { useNavigate } from 'react-router-dom';
+import { Button, Card, NotificationBell, Pill } from '../../ui';
 import { clearSession } from '../../api/session';
 import { doctorApi, type DoctorPatientEntry } from '../../api/endpoints';
 import { ApiError } from '../../api/client';
@@ -17,6 +18,7 @@ import { FlowChartTable, FlowChartLegend } from '../../features/doctor/FlowChart
  * a graceful empty state + the legend are shown.
  */
 export function DoctorDashboardPage() {
+  const navigate = useNavigate();
   const [entries, setEntries] = useState<DoctorPatientEntry[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -69,6 +71,15 @@ export function DoctorDashboardPage() {
   );
 
   const chartRows: FollowUpRow[] = rows ?? [];
+  // The row to act on: the oldest pending submission, else the latest reviewed row.
+  const orderRow =
+    [...chartRows]
+      .filter((r) => r.status === 'pending')
+      .sort((a, b) => (a.ppDate < b.ppDate ? -1 : 1))[0] ??
+    [...chartRows]
+      .filter((r) => r.status === 'reviewed')
+      .sort((a, b) => (a.ppDate < b.ppDate ? 1 : -1))[0] ??
+    null;
 
   return (
     <div style={{ minHeight: '100vh', background: 'var(--color-bg)' }}>
@@ -90,6 +101,10 @@ export function DoctorDashboardPage() {
         </h1>
         <div style={{ display: 'flex', gap: '12px', alignItems: 'center' }}>
           <Pill tone="accent">Live Sync</Pill>
+          <Button variant="ghost" onClick={() => navigate('/doctor/chat')}>
+            Chat
+          </Button>
+          <NotificationBell role="doctor" />
           <Button variant="ghost" onClick={() => clearSession()}>
             Sign out
           </Button>
@@ -193,7 +208,13 @@ export function DoctorDashboardPage() {
           )}
 
           <div style={{ display: 'flex', gap: '12px', marginTop: '8px' }}>
-            <Button size="lg" disabled={!selected}>
+            <Button
+              size="lg"
+              disabled={!orderRow}
+              onClick={() =>
+                orderRow && navigate(`/doctor/patients/${orderRow.patientId}/rows/${orderRow.id}`)
+              }
+            >
               Update Post-Op Orders
             </Button>
             <Button variant="ghost" size="lg">
