@@ -9,6 +9,7 @@ import type { HospitalPort } from './ports/hospital';
 import type { S3Port, UploadIntentCache } from './ports/storage';
 import type { ReminderCanceller } from './ports/reminders';
 import type { SystemCardPoster } from './ports/system-card';
+import type { AuditWriter } from '../auth/ports/audit';
 import type { Logger } from './logger';
 
 /** Attachment-upload configuration (WP 2.4). */
@@ -19,6 +20,8 @@ export interface FollowupConfig {
   maxUploadBytes: number;
   /** Upload-intent cache TTL in seconds. */
   uploadIntentTtlSeconds: number;
+  /** TTL (seconds) of a signed lab-report view URL. Default 300. */
+  viewUrlTtlSeconds?: number;
 }
 
 export interface FollowupDeps {
@@ -31,5 +34,7 @@ export interface FollowupDeps {
   clock: Clock;
   ids: IdGenerator;
   logger: Logger;
+  /** Append-only audit sink (opaque ids + event type only). */
+  audit: AuditWriter;
   config: FollowupConfig;
 }

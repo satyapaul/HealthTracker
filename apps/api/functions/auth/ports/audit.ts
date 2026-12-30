@@ -11,7 +11,8 @@ export type AuthEventType =
   | 'AUTH_LOGIN_OTP'
   | 'AUTH_OTP_SENT'
   | 'AUTH_SIGNUP'
-  | 'AUTH_LOGOUT';
+  | 'AUTH_LOGOUT'
+  | 'LAB_REPORT_VIEW_URL_ISSUED';
 
 export interface AuthAuditEvent {
   eventType: AuthEventType;

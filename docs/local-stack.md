@@ -63,6 +63,18 @@ Centre), plus the system Virtual Hospital from V8.
   matching Content-Type, max 20 MB. After confirm, a local scanner flags the
   EICAR test string and moves the file to the quarantine directory; other files
   become `clean`.
+- **Viewing reports**: `GET /followup/rows/{id}/attachments/{attachmentId}/url`
+  (optional `?disposition=attachment`) returns a 5-minute signed URL
+  `<base>/local-files/view?...` for a `clean` file; `pending` gives 409
+  `ATTACHMENT_PENDING_SCAN`, `quarantined` gives 403 `ATTACHMENT_QUARANTINED`.
+  The route checks an HMAC token (secret: `LOCAL_FILE_SIGNING_SECRET`, at
+  least 16 chars; default is random per process, so links die on restart),
+  serves only from `STORAGE_DIR` (never the quarantine dir, traversal refused)
+  and sets `Content-Disposition`, `nosniff` and `no-store`. Each issue writes a
+  `LAB_REPORT_VIEW_URL_ISSUED` row to `audit_auth_events` (ids only). The patient
+  (upload page, response detail) and the doctor (Post-Op Orders page) open
+  reports in an in-app viewer; on narrow screens a new tab opens instead. The
+  demo harness serves a sample PDF for a seeded clean report on the pending row.
 - **Realtime**: `GET /events` is a Server-Sent-Events stream (`Authorization`
   header, or `?token=` for `EventSource`). Chat pushes frames with ids only, no
   message text. Chat writes: `POST /chat/threads/{id}/messages`, `POST /chat/threads/{id}/read`.

@@ -6,6 +6,7 @@ import { ApiError } from '../../api/client';
 import type { DoseChange, FollowUpRow } from '../../api/types';
 import { DOSE_FIELDS } from '../../features/followup/field-catalog';
 import { FlowChartTable, FlowChartLegend } from '../../features/doctor/FlowChartTable';
+import { LabReportList } from '../../features/upload/ReportViewer';
 import { StatusPill } from '../../features/followup/StatusPill';
 
 /**
@@ -128,6 +129,9 @@ export function PostOpOrdersPage() {
         <>
           <FlowChartTable rows={[row]} />
           <FlowChartLegend />
+          <Card>
+            <LabReportList rowId={rowId} title="Uploaded lab reports" />
+          </Card>
           <Card>
             <h2 style={{ fontSize: '18px', fontWeight: 700, marginBottom: '12px' }}>
               Prescribed doses

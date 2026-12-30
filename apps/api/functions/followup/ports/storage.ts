@@ -14,6 +14,18 @@ export interface PresignedUpload {
   expiresAt: string; // ISO timestamp
 }
 
+/** Options for a presigned GET. */
+export interface PresignGetOptions {
+  contentType: string;
+  /** Safe ASCII filename (see safeDownloadFilename). */
+  filename: string;
+  disposition: 'inline' | 'attachment';
+  ttlSeconds: number;
+}
+export interface PresignedDownload {
+  url: string;
+  expiresAt: string; // ISO timestamp
+}
 export interface S3Port {
   /**
    * Generate a presigned PUT URL for `objectKey`, constrained to `contentType`
@@ -22,6 +34,13 @@ export interface S3Port {
    */
   presignPut(objectKey: string, contentType: string, maxBytes: number): Promise<PresignedUpload>;
 
+  /**
+   * Generate a short-lived signed GET URL for `objectKey` (WP lab-report viewer).
+   * The adapter pins the response Content-Type and sets Content-Disposition to
+   * `disposition` with the (already sanitized) `filename`. Callers must only
+   * request a URL for a scan_status='clean' object.
+   */
+  presignGet(objectKey: string, opts: PresignGetOptions): Promise<PresignedDownload>;
   /** True if the object exists in the lab-reports bucket (confirm-step check). */
   objectExists(objectKey: string): Promise<boolean>;
 }

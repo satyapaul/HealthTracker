@@ -151,6 +151,14 @@ export interface Attachment {
   createdAt: string;
 }
 
+export interface AttachmentViewUrl {
+  url: string;
+  expiresAt: string;
+  attachmentId: string;
+  mimeType: string;
+  originalFilename: string;
+  disposition: 'inline' | 'attachment';
+}
 export interface CareTeamMember {
   doctorId: string;
   isPrimary: boolean;

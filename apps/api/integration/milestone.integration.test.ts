@@ -61,6 +61,7 @@ beforeAll(async () => {
     hospital: new DbHospitalPort(makePgHospitalLookup(app)),
     s3: new FakeS3(),
     uploadIntents: new FakeUploadIntentCache(),
+    audit: { write: async () => {} },
     reminders: makePgReminderCanceller(app),
     systemCards: makePgFollowupSystemCardPoster(app),
     clock: { now: () => new Date() },

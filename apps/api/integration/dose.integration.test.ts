@@ -301,6 +301,7 @@ describe('assigned doctor reviews a pending row end to end', () => {
       hospital: new DbHospitalPort(makePgHospitalLookup(app)),
       s3: new FakeS3(),
       uploadIntents: new FakeUploadIntentCache(),
+      audit: { write: async () => {} },
       reminders: {
         cancelPendingForFollowup: async () => ({ milestoneId: null, cancelledCount: 0 }),
       },

@@ -16,6 +16,7 @@ import { handleListPatientRows } from './handlers/list-patient-rows';
 import { handlePresignAttachment } from './handlers/presign-attachment';
 import { handleConfirmAttachment } from './handlers/confirm-attachment';
 import { handleListAttachments } from './handlers/list-attachments';
+import { handleAttachmentViewUrl } from './handlers/attachment-view-url';
 
 type RouteHandler = (deps: FollowupDeps, req: FollowupRequest) => Promise<HttpResponse>;
 
@@ -71,6 +72,14 @@ function resolve(
     return null;
   }
 
+  // /followup/rows/{id}/attachments/{attachmentId}/url
+  const urlMatch = /^\/followup\/rows\/([^/]+)\/attachments\/([^/]+)\/url$/.exec(p);
+  if (urlMatch) {
+    const id = decodeURIComponent(urlMatch[1]);
+    const attachmentId = decodeURIComponent(urlMatch[2]);
+    if (m === 'GET') return { handler: handleAttachmentViewUrl, pathParams: { id, attachmentId } };
+    return null;
+  }
   // /followup/rows/{id}/attachments
   const attachmentsMatch = /^\/followup\/rows\/([^/]+)\/attachments$/.exec(p);
   if (attachmentsMatch) {

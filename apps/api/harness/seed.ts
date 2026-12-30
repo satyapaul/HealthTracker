@@ -171,6 +171,38 @@ export function seedAll(bundles: Fixture): Fixture {
     })
   );
   bundles.followup.db.assign(IDS.doctorUser, IDS.patientId);
+  // Demo lab reports on the pending row: one viewable (clean), one still
+  // scanning, one quarantined. The harness serves a sample PDF for the clean one.
+  const reportBase = {
+    followUpRowId: 'fur-pending-1',
+    mimeType: 'application/pdf',
+    fileSizeBytes: null,
+    uploadedBy: IDS.patientUser,
+    createdAt: '2026-06-22T09:00:00.000Z',
+  };
+  bundles.followup.db.attachments.push(
+    {
+      ...reportBase,
+      id: 'att-clean-1',
+      objectKey: `patients/${IDS.patientId}/rows/fur-pending-1/clean-1.pdf`,
+      originalFilename: 'cbc-report.pdf',
+      scanStatus: 'clean',
+    },
+    {
+      ...reportBase,
+      id: 'att-pending-1',
+      objectKey: `patients/${IDS.patientId}/rows/fur-pending-1/pending-1.pdf`,
+      originalFilename: 'lft-report.pdf',
+      scanStatus: 'pending',
+    },
+    {
+      ...reportBase,
+      id: 'att-quarantined-1',
+      objectKey: `patients/${IDS.patientId}/rows/fur-pending-1/quarantined-1.pdf`,
+      originalFilename: 'suspect.pdf',
+      scanStatus: 'quarantined',
+    }
+  );
 
   // ── dose domain: the reviewed row + a doctor response + dose-change history
   //    so the patient response-detail screen populates.

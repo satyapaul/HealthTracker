@@ -22,6 +22,8 @@ import { makeRedisUploadIntents } from './adapters/redis-upload-intents';
 import { createRedisClient } from '../auth/adapters/redis';
 import { makePgReminderCanceller } from './adapters/pg-reminders';
 import { makePgFollowupSystemCardPoster } from './adapters/pg-system-card';
+import { makePgAuditWriter } from '../auth/adapters/pg-audit';
+import type { AuditWriter } from '../auth/ports/audit';
 import { consoleLogger } from './logger';
 
 function notWiredDb(): DbPort {
@@ -76,6 +78,9 @@ function notWiredS3(): S3Port {
     async presignPut() {
       throw new Error('S3 adapter is not wired yet');
     },
+    async presignGet() {
+      throw new Error('S3 adapter is not wired yet');
+    },
     async objectExists() {
       throw new Error('S3 adapter is not wired yet');
     },
@@ -121,10 +126,19 @@ function noopSystemCardPoster(): SystemCardPoster {
   };
 }
 
+/** Fail-closed audit sink: a view URL is never issued without an audit record. */
+function notWiredAudit(): AuditWriter {
+  return {
+    async write() {
+      throw new Error('audit writer is not wired yet');
+    },
+  };
+}
 const DEFAULT_CONFIG: FollowupConfig = {
   allowedMimeTypes: ['application/pdf', 'image/jpeg', 'image/png'],
   maxUploadBytes: 20 * 1024 * 1024, // 20MB (LLD §4.3)
   uploadIntentTtlSeconds: 1800,
+  viewUrlTtlSeconds: 300,
 };
 
 export function buildDeps(env: NodeJS.ProcessEnv = process.env): FollowupDeps {
@@ -150,6 +164,7 @@ export function buildDeps(env: NodeJS.ProcessEnv = process.env): FollowupDeps {
     clock: { now: () => new Date() },
     ids: { uuid: () => randomUUID() },
     logger: consoleLogger,
+    audit: pool ? makePgAuditWriter(pool) : notWiredAudit(),
     config: { ...DEFAULT_CONFIG },
   };
 }

@@ -228,6 +228,15 @@ function routeFollowupOrDose(pathname: string, followup: LambdaFn, dose: LambdaF
   return followup;
 }
 
+/** Minimal one-page PDF served for the demo's clean report. */
+const SAMPLE_PDF = Buffer.from(
+  '%PDF-1.1\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n' +
+    '2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n' +
+    '3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 300 144]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>endobj\n' +
+    '4 0 obj<</Length 44>>stream\nBT /F1 18 Tf 20 70 Td (Sample lab report) Tj ET\nendstream endobj\n' +
+    '5 0 obj<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>endobj\n' +
+    'trailer<</Root 1 0 R/Size 6>>\n%%EOF\n'
+);
 export function startServer(port: number): http.Server {
   const fx = seedAll({
     patient: patientBundle(),
@@ -236,6 +245,11 @@ export function startServer(port: number): http.Server {
     hospital: hospitalBundle(),
     admin: adminBundle(),
     chat: chatBundle(),
+  });
+  // Viewable demo reports: the fake S3 hands out harness-local URLs, served below.
+  fx.followup.s3.presignGet = async (_key, o) => ({
+    url: `/harness-files/sample.pdf?d=${o.disposition}`,
+    expiresAt: new Date(Date.now() + o.ttlSeconds * 1000).toISOString(),
   });
   const authFx = makeAuthFixture();
   const routes = buildRoutes(fx, authFx);
@@ -263,6 +277,17 @@ export function startServer(port: number): http.Server {
           return;
         }
         const url = new URL(req.url ?? '/', `http://localhost:${port}`);
+        if (req.method === 'GET' && url.pathname === '/harness-files/sample.pdf') {
+          res.writeHead(200, {
+            'content-type': 'application/pdf',
+            'content-disposition': 'inline; filename="sample.pdf"',
+            'x-content-type-options': 'nosniff',
+            'cache-control': 'no-store',
+            ...CORS_HEADERS,
+          });
+          res.end(SAMPLE_PDF);
+          return;
+        }
         const body = await readBody(req);
         const handler = routes.match(url.pathname);
         if (!handler) {

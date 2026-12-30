@@ -213,3 +213,97 @@ export async function listAttachments(
     return repo.listAttachments(rowId);
   });
 }
+export interface ViewUrlResult {
+  url: string;
+  expiresAt: string;
+  attachmentId: string;
+  mimeType: string;
+  originalFilename: string;
+  disposition: 'inline' | 'attachment';
+}
+/**
+ * Reduce a user-supplied filename to a safe ASCII header token: path parts,
+ * quotes, backslashes, control and non-ASCII characters are removed. Falls back
+ * to `lab-report.<ext>` when nothing usable remains.
+ */
+export function safeDownloadFilename(original: string, mimeType: string): string {
+  const ext = EXT_BY_MIME[mimeType] ?? 'bin';
+  const base = original.split(/[\\/]/).pop() ?? '';
+  const cleaned = base
+    .replace(/[^A-Za-z0-9._ -]/g, '')
+    .replace(/^[.\s]+/, '')
+    .trim()
+    .slice(0, 100);
+  if (cleaned === '') return `lab-report.${ext}`;
+  return /\.[A-Za-z0-9]{1,5}$/.test(cleaned) ? cleaned : `${cleaned}.${ext}`;
+}
+/**
+ * Issue a short-lived signed view URL for a CLEAN attachment. Access is decided
+ * by RLS (owner patient/caregiver, doctors assigned to the patient); an
+ * invisible row or attachment is an access denial (403). Every issue is
+ * audited with opaque ids only; a failed audit write fails the request.
+ */
+export async function getAttachmentViewUrl(
+  deps: FollowupDeps,
+  principal: Principal,
+  rowId: string,
+  attachmentId: string,
+  disposition: 'inline' | 'attachment'
+): Promise<ViewUrlResult> {
+  let ctx: SessionContext;
+  if (principal.role === 'patient' || principal.role === 'caregiver') {
+    ctx = patientContext(principal).ctx;
+  } else if (principal.role === 'doctor') {
+    ctx = { userId: principal.userId, role: 'doctor', patientId: null };
+  } else {
+    throw new AppError('FORBIDDEN', 'You are not permitted to view this report');
+  }
+  const attachment = await deps.db.transaction(async (repo) => {
+    await repo.setSessionContext(ctx);
+    const row = await repo.findRowById(rowId);
+    if (!row) return null;
+    const list = await repo.listAttachments(rowId);
+    return list.find((a) => a.id === attachmentId) ?? 'missing';
+  });
+  if (attachment === null) {
+    throw new AppError('FORBIDDEN', 'You are not permitted to view this report');
+  }
+  if (attachment === 'missing') {
+    throw new AppError('NOT_FOUND', 'Report not found');
+  }
+  if (attachment.scanStatus === 'pending') {
+    throw new AppError('ATTACHMENT_PENDING_SCAN', 'This report is still being scanned');
+  }
+  if (attachment.scanStatus !== 'clean') {
+    throw new AppError('ATTACHMENT_QUARANTINED', 'This report failed the safety scan');
+  }
+  if (!deps.config.allowedMimeTypes.includes(attachment.mimeType)) {
+    throw new AppError('FORBIDDEN', 'This file type cannot be viewed');
+  }
+  const ttlSeconds = deps.config.viewUrlTtlSeconds ?? 300;
+  const signed = await deps.s3.presignGet(attachment.objectKey, {
+    contentType: attachment.mimeType,
+    filename: safeDownloadFilename(attachment.originalFilename, attachment.mimeType),
+    disposition,
+    ttlSeconds,
+  });
+  await deps.audit.write({
+    eventType: 'LAB_REPORT_VIEW_URL_ISSUED',
+    userId: principal.userId,
+    occurredAt: deps.clock.now().toISOString(),
+    detail: { rowId, attachmentId, role: principal.role, disposition },
+  });
+  deps.logger.info('followup.attachment.view_url_issued', {
+    rowId,
+    attachmentId,
+    userId: principal.userId,
+  });
+  return {
+    url: signed.url,
+    expiresAt: signed.expiresAt,
+    attachmentId,
+    mimeType: attachment.mimeType,
+    originalFilename: attachment.originalFilename,
+    disposition,
+  };
+}

@@ -17,6 +17,18 @@ const patientPhone = `98${suffix}`; // 10 digits, entered after the +91 prefix
 const patientName = `E2E Patient ${suffix}`;
 const maxId = `E2E-${Date.now()}`;
 const today = new Date().toISOString().slice(0, 10);
+/** Click "View <name>" and assert the signed file response is a 200 PDF shown inline. */
+async function openReport(page: Page, name: string) {
+  const [res] = await Promise.all([
+    page.waitForResponse((r) => r.url().includes('/local-files/view')),
+    page.getByRole('button', { name: `View ${name}` }).click(),
+  ]);
+  expect(res.status()).toBe(200);
+  expect(res.headers()['content-type']).toBe('application/pdf');
+  expect(res.headers()['x-content-type-options']).toBe('nosniff');
+  await expect(page.getByTitle(`Lab report: ${name}`)).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Open in new tab' })).toBeVisible();
+}
 const replyNote = `E2E reply ${suffix}`;
 
 let patientId = '';
@@ -103,6 +115,11 @@ test('patient signs in, submits a row and uploads a report', async ({ page, requ
   });
   await page.getByRole('button', { name: 'Upload' }).click();
   await expect(page.getByLabel('Uploaded reports')).toContainText('lab-report.pdf');
+  // The scan runs asynchronously; once clean the patient can open their own upload.
+  await expect(page.getByLabel('Uploaded reports')).toContainText('Scan clean', {
+    timeout: 30_000,
+  });
+  await openReport(page, 'lab-report.pdf');
 
   const submit = await request.put(`/followup/rows/${rowId}/submit`, { headers });
   expect(submit.ok()).toBeTruthy();
@@ -113,6 +130,8 @@ test('doctor reviews the row, prescribes and replies; notification shown', async
   await login(page, DOCTOR_PHONE);
   await page.goto(`/#/doctor/patients/${patientId}/rows/${rowId}`);
   await expect(page.getByRole('heading', { name: /Update Post-Op Orders/ })).toBeVisible();
+  // The patient's scanned report opens in the in-app viewer.
+  await openReport(page, 'lab-report.pdf');
   await page.getByLabel('Prednisolone').fill('7.5');
   await page.getByLabel('Reason for dose change').fill('Rejection prophylaxis');
   await page.getByLabel('Clinical notes').fill(replyNote);

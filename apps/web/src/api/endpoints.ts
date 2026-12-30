@@ -7,6 +7,7 @@ import { getSessionToken } from './session';
 import { runtimeConfig } from '../config/runtime';
 import type {
   Attachment,
+  AttachmentViewUrl,
   CareTeamMember,
   ChatMessage,
   ChatThreadInfo,
@@ -194,6 +195,11 @@ export const attachmentApi = {
     ),
   list: (rowId: string) =>
     api.get<{ attachments: Attachment[] }>(`/followup/rows/${rowId}/attachments`),
+  /** Short-lived signed URL (about 5 minutes) for a clean report. */
+  viewUrl: (rowId: string, attachmentId: string, disposition: 'inline' | 'attachment' = 'inline') =>
+    api.get<AttachmentViewUrl>(`/followup/rows/${rowId}/attachments/${attachmentId}/url`, {
+      query: disposition === 'inline' ? undefined : { disposition },
+    }),
 };
 /** Upload one file to a row: presign, PUT the bytes to the signed URL, confirm. */
 export async function uploadAttachment(rowId: string, file: File) {

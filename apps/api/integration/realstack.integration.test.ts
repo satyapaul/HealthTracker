@@ -11,6 +11,11 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Redis } from 'ioredis';
 import type { Pool } from '@postopcare/common';
 import { createRedisClient } from '../functions/auth/adapters/redis';
+import {
+  LOCAL_FILES_PREFIX,
+  localSigningSecret,
+  signLocalFileQuery,
+} from '../functions/followup/adapters/fs-storage';
 import { EICAR_SIGNATURE } from '../functions/virus-scan/adapters/local';
 import { startRealStack, type RealStack } from '../realstack/server';
 import { ADMIN_URL, APP_URL, REDIS_URL, VIRTUAL_HOSPITAL_ID, makeAdminPool } from './db';
@@ -153,6 +158,69 @@ describe('real-stack server', () => {
       fileSizeBytes: 3,
     });
     expect(doc.status).toBe(403);
+  });
+  it('serves a clean report through a signed, expiring, read-only route', async () => {
+    const created = await api('POST', '/followup/rows', tokens.patient, {
+      ppDate: '2026-08-03',
+      engagementHospitalId: VIRTUAL_HOSPITAL_ID,
+      labValues: { hb: 10.5 },
+    });
+    const rowId = created.json.data.id as string;
+    const body = Buffer.from('%PDF-1.4 viewable');
+    const ok = await upload(rowId, 'my "labs".pdf', body);
+    const bad = await upload(rowId, 'eicar2.pdf', Buffer.from(EICAR_SIGNATURE));
+    expect(await waitFor(() => scanStatus(rowId, ok.attachmentId))).toBe('clean');
+    expect(await waitFor(() => scanStatus(rowId, bad.attachmentId))).toBe('quarantined');
+    // Doctors see non-draft rows only.
+    expect((await api('POST', `/followup/rows/${rowId}/submit`, tokens.patient)).status).toBe(200);
+    const urlPath = (att: string) => `/followup/rows/${rowId}/attachments/${att}/url`;
+    for (const t of [tokens.patient, tokens.doctor]) {
+      const issued = await api('GET', urlPath(ok.attachmentId), t);
+      expect(issued.status).toBe(200);
+      const res = await fetch(issued.json.data.url as string);
+      expect(res.status).toBe(200);
+      expect(res.headers.get('content-type')).toBe('application/pdf');
+      expect(res.headers.get('content-disposition')).toBe('inline; filename="my labs.pdf"');
+      expect(res.headers.get('x-content-type-options')).toBe('nosniff');
+      expect(res.headers.get('cache-control')).toBe('no-store');
+      expect(Buffer.from(await res.arrayBuffer()).equals(body)).toBe(true);
+    }
+    // Quarantined file: no URL.
+    const q = await api('GET', urlPath(bad.attachmentId), tokens.doctor);
+    expect(q.status).toBe(403);
+    expect(q.json.error.code).toBe('ATTACHMENT_QUARANTINED');
+    // Tampered / expired / traversal / quarantine-dir / unsigned tokens are refused.
+    const issued = await api('GET', urlPath(ok.attachmentId), tokens.patient);
+    const good = new URL(issued.json.data.url as string);
+    const tampered = new URLSearchParams(good.search);
+    tampered.set('k', `patients/${w.patientA}/rows/${rowId}/other.pdf`);
+    expect((await fetch(`${BASE}${LOCAL_FILES_PREFIX}?${tampered}`)).status).toBe(403);
+    expect((await fetch(`${BASE}${LOCAL_FILES_PREFIX}`)).status).toBe(403);
+    const secret = localSigningSecret();
+    const signed = (key: string, exp: number) =>
+      `${BASE}${LOCAL_FILES_PREFIX}?${signLocalFileQuery(secret, {
+        key,
+        contentType: 'application/pdf',
+        filename: 'a.pdf',
+        disposition: 'inline',
+        exp,
+      })}`;
+    const future = Math.floor(Date.now() / 1000) + 300;
+    expect((await fetch(signed(ok.objectKey, Math.floor(Date.now() / 1000) - 1))).status).toBe(403);
+    expect((await fetch(signed('../../etc/passwd', future))).status).toBe(403);
+    expect(
+      (await fetch(signed(`../${path.basename(quarantineDir)}/${bad.objectKey}`, future))).status
+    ).toBe(403);
+    expect((await fetch(signed(bad.objectKey, future))).status).toBe(404);
+    expect((await fetch(signed(ok.objectKey, future))).status).toBe(200);
+    // Audit rows carry opaque ids only.
+    const audit = await admin.query(
+      `SELECT detail FROM audit_auth_events
+        WHERE event_type = 'LAB_REPORT_VIEW_URL_ISSUED' AND detail->>'attachmentId' = $1`,
+      [ok.attachmentId]
+    );
+    expect(audit.rowCount).toBeGreaterThanOrEqual(3);
+    expect(JSON.stringify(audit.rows)).not.toContain('labs');
   });
   it('delivers a chat message to the recipient over SSE', async () => {
     // A submit posts the system card, which creates the care-team thread.

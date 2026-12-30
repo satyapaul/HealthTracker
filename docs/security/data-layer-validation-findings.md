@@ -870,6 +870,24 @@ inside `patient_connect_doctor`), `assertAccountActive` and the account-status g
 dose, chat, milestone and patient adapters, the `signupRole` input on `POST /auth/otp/verify`, the
 placeholder chart created at signup, and decisions D1 to D4.
 
+**Lab-report viewer (signed GET, no migration).** `GET /followup/rows/{id}/attachments/{attachmentId}/url`
+reads the row and its attachments under the existing RLS (V7 `att_patient_select`, `att_doctor_select`
+joined through `doctor_patient_assignments`, plus the V21 non-draft rule and the account-status gates), so
+the owner patient/caregiver and assigned doctors are allowed. Everything else, including admin, gets 403
+`FORBIDDEN` (an invisible row is not distinguished from a missing one). `pending` returns 409
+`ATTACHMENT_PENDING_SCAN`, `quarantined` returns 403 `ATTACHMENT_QUARANTINED`; only `clean` yields a URL
+(TTL 300 s). Each issue appends `LAB_REPORT_VIEW_URL_ISSUED` to `audit_auth_events` with opaque ids only
+(`rowId`, `attachmentId`, `role`, `disposition`; no filename, no URL) and fails closed if the audit write fails.
+The local file route (`GET /local-files/view`) verifies an HMAC-SHA256 token over key, content type,
+filename, disposition and expiry (constant-time compare), enforces the `patients/*/rows/*/*` key shape,
+rejects traversal and the quarantine directory, and replies with `nosniff`, `no-store` and `inline`.
+Sign-off needed: the authorization and audit design above, the 403-for-missing-row choice, and that the
+signed URL is a bearer capability valid for 5 minutes. `presignS3Get` is a dependency-free SigV4 signer;
+the real S3 adapter that calls it is Stage 2 and is untested against AWS.
+Tests: `apps/api/functions/followup/__tests__/attachment-view.test.ts`,
+`apps/api/integration/followup.integration.test.ts`, `apps/api/integration/realstack.integration.test.ts`,
+`e2e/tests/stage1.spec.ts`.
+
 ## Not done / out of scope
 
 - **Stage 1 (local real stack, `npm run stack`):** the auth, patient, followup, dose,

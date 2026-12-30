@@ -9,7 +9,15 @@ import type { FollowupDeps } from '../deps';
 import type { Clock } from '../ports/clock';
 import type { IdGenerator } from '../ports/ids';
 import type { HospitalPort, HospitalRef } from '../ports/hospital';
-import type { S3Port, UploadIntentCache, UploadIntent, PresignedUpload } from '../ports/storage';
+import { FakeAudit } from '../../auth/__tests__/fakes-core';
+import type {
+  S3Port,
+  UploadIntentCache,
+  UploadIntent,
+  PresignedUpload,
+  PresignGetOptions,
+  PresignedDownload,
+} from '../ports/storage';
 import type { ReminderCanceller, ReminderCancellation } from '../ports/reminders';
 import type { SystemCardPoster } from '../ports/system-card';
 import type { FollowupConfig } from '../deps';
@@ -382,6 +390,20 @@ export class FakeS3 implements S3Port {
     };
   }
 
+  public gets: { objectKey: string; contentType: string; filename: string; disposition: string }[] =
+    [];
+  async presignGet(objectKey: string, opts: PresignGetOptions): Promise<PresignedDownload> {
+    this.gets.push({
+      objectKey,
+      contentType: opts.contentType,
+      filename: opts.filename,
+      disposition: opts.disposition,
+    });
+    return {
+      url: `https://s3.test/${objectKey}?get=fake&ttl=${opts.ttlSeconds}`,
+      expiresAt: '2026-01-01T00:05:00.000Z',
+    };
+  }
   /** Simulate the client having completed the PUT. */
   markUploaded(objectKey: string): void {
     this.existing.add(objectKey);
@@ -457,6 +479,7 @@ export class FakeSystemCardPoster implements SystemCardPoster {
 
 export interface FakeBundle {
   deps: FollowupDeps;
+  audit: FakeAudit;
   db: FakeDb;
   hospital: FakeHospital;
   s3: FakeS3;
@@ -476,6 +499,7 @@ export function makeBundle(now?: Date): FakeBundle {
   const uploadIntents = new FakeUploadIntentCache();
   const reminders = new FakeReminderCanceller();
   const systemCards = new FakeSystemCardPoster();
+  const audit = new FakeAudit();
   const deps: FollowupDeps = {
     db,
     hospital,
@@ -486,7 +510,8 @@ export function makeBundle(now?: Date): FakeBundle {
     clock,
     ids,
     logger: noopLogger,
+    audit,
     config: { ...defaultConfig },
   };
-  return { deps, db, hospital, s3, uploadIntents, reminders, systemCards, ids, clock };
+  return { deps, audit, db, hospital, s3, uploadIntents, reminders, systemCards, ids, clock };
 }

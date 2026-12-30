@@ -3,12 +3,7 @@ import { Button, Card } from '../../ui';
 import { attachmentApi, uploadAttachment } from '../../api/endpoints';
 import { ApiError } from '../../api/client';
 import type { Attachment } from '../../api/types';
-
-const SCAN_LABEL: Record<Attachment['scanStatus'], string> = {
-  pending: 'Scanning…',
-  clean: 'Scan clean',
-  quarantined: 'Quarantined',
-};
+import { ReportItem } from './ReportViewer';
 
 /** Pick lab-report files, upload them to a follow-up row, and show scan status. */
 export function AttachmentUploader({ rowId }: { rowId: string }) {
@@ -82,12 +77,7 @@ export function AttachmentUploader({ rowId }: { rowId: string }) {
           <p style={{ color: 'var(--color-text-muted)' }}>No reports uploaded yet.</p>
         )}
         {items.map((a) => (
-          <Card key={a.id} padding={4}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', gap: '12px' }}>
-              <span>{a.originalFilename}</span>
-              <strong>{SCAN_LABEL[a.scanStatus]}</strong>
-            </div>
-          </Card>
+          <ReportItem key={a.id} rowId={rowId} attachment={a} />
         ))}
       </section>
     </div>

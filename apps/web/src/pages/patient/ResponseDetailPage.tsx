@@ -4,6 +4,7 @@ import { Button, Card, ArrowLeftIcon, ChatIcon, ChartIcon } from '../../ui';
 import { doseApi } from '../../api/endpoints';
 import { ApiError } from '../../api/client';
 import type { DoctorResponse, DoseChange } from '../../api/types';
+import { LabReportList } from '../../features/upload/ReportViewer';
 import {
   DOSE_FIELDS,
   DRUG_LEVEL_FIELDS,
@@ -167,6 +168,7 @@ export function ResponseDetailPage() {
                   Next follow-up in <strong>{response.nextFollowupIntervalDays} days</strong>.
                 </p>
               )}
+              <LabReportList rowId={rowId} title="Your lab reports" />
             </>
           )}
         </main>

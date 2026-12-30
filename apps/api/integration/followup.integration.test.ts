@@ -12,6 +12,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { assertNotPrivileged, type Pool } from '@postopcare/common';
 import { handlerWithDeps } from '../functions/followup';
 import { makePgFollowupDbPort, makePgHospitalLookup } from '../functions/followup/adapters/pg';
+import { makePgAuditWriter } from '../functions/auth/adapters/pg-audit';
 import { DbHospitalPort } from '../functions/followup/ports/hospital';
 import type { DbPort } from '../functions/followup/ports/db';
 import type { FollowupDeps } from '../functions/followup/deps';
@@ -162,6 +163,7 @@ beforeAll(async () => {
     hospital: new DbHospitalPort(makePgHospitalLookup(app)),
     s3,
     uploadIntents: intents,
+    audit: makePgAuditWriter(app),
     reminders: {
       cancelPendingForFollowup: async (_p: string, rowId: string) => {
         reminderCalls.push({ rowId, statusSeenByAdmin: await statusOf(rowId) });
@@ -735,6 +737,115 @@ describe('attachments', () => {
     expect(ok.status).toBe(200);
     const no = await call('GET', `/followup/rows/${rowId}/attachments`, as.doctor2());
     expect(no.status).toBe(404);
+  });
+});
+describe('lab-report view URL (signed GET)', () => {
+  async function seedAttachment(
+    rowId: string,
+    scanStatus: 'pending' | 'clean' | 'quarantined',
+    filename = 'cbc "report".pdf'
+  ): Promise<string> {
+    const attId = randomUUID();
+    await admin.query(
+      `INSERT INTO attachments (id, follow_up_row_id, object_key, original_filename, mime_type, scan_status)
+       VALUES ($1,$2,$3,$4,'application/pdf',$5)`,
+      [
+        attId,
+        rowId,
+        `patients/${id.patientA}/rows/${rowId}/${randomUUID()}.pdf`,
+        filename,
+        scanStatus,
+      ]
+    );
+    return attId;
+  }
+  const urlPath = (rowId: string, attId: string) =>
+    `/followup/rows/${rowId}/attachments/${attId}/url`;
+  async function auditCount(attId: string): Promise<number> {
+    const [c] = await rows<{ n: string }>(
+      admin,
+      `SELECT count(*)::text AS n FROM audit_auth_events
+        WHERE event_type = 'LAB_REPORT_VIEW_URL_ISSUED' AND detail->>'attachmentId' = $1`,
+      [attId]
+    );
+    return Number(c.n);
+  }
+  it('owner patient and assigned doctor get a short-lived URL; each issue is audited without PHI', async () => {
+    const rowId = await seedRow(id.patientA, '2027-01-10', 'pending');
+    const att = await seedAttachment(rowId, 'clean');
+    const p = await call('GET', urlPath(rowId, att), as.patientA());
+    expect(p.status).toBe(200);
+    expect(p.json.data.url).toContain('get=fake');
+    const d = await call('GET', urlPath(rowId, att), as.doctor1());
+    expect(d.status).toBe(200);
+    const last = s3.gets[s3.gets.length - 1];
+    expect(last.contentType).toBe('application/pdf');
+    expect(last.filename).not.toMatch(/["\\\r\n]/);
+    expect(await auditCount(att)).toBe(2);
+    const [ev] = await rows<{ detail: Record<string, unknown>; subject_ref: string | null }>(
+      admin,
+      `SELECT detail, subject_ref FROM audit_auth_events
+        WHERE event_type = 'LAB_REPORT_VIEW_URL_ISSUED' AND detail->>'attachmentId' = $1 LIMIT 1`,
+      [att]
+    );
+    expect(Object.keys(ev.detail).sort()).toEqual(['attachmentId', 'disposition', 'role', 'rowId']);
+    expect(JSON.stringify(ev)).not.toMatch(/cbc|report\.pdf/);
+  });
+  it('another patient, an unassigned doctor and an admin are denied with 403 and no audit', async () => {
+    const rowId = await seedRow(id.patientA, '2027-01-11', 'pending');
+    const att = await seedAttachment(rowId, 'clean');
+    for (const who of [as.patientB(), as.doctor2(), as.admin()]) {
+      const r = await call('GET', urlPath(rowId, att), who);
+      expect(r.status).toBe(403);
+      expect(r.json.error.code).toBe('FORBIDDEN');
+    }
+    expect(await auditCount(att)).toBe(0);
+  });
+  it('pending and quarantined files are refused with a clear code (not 500)', async () => {
+    const rowId = await seedRow(id.patientA, '2027-01-12', 'pending');
+    const pend = await seedAttachment(rowId, 'pending');
+    const quar = await seedAttachment(rowId, 'quarantined');
+    const a = await call('GET', urlPath(rowId, pend), as.patientA());
+    expect(a.status).toBe(409);
+    expect(a.json.error.code).toBe('ATTACHMENT_PENDING_SCAN');
+    const b = await call('GET', urlPath(rowId, quar), as.doctor1());
+    expect(b.status).toBe(403);
+    expect(b.json.error.code).toBe('ATTACHMENT_QUARANTINED');
+    expect(await auditCount(pend)).toBe(0);
+    expect(await auditCount(quar)).toBe(0);
+  });
+  it('a pending or rejected account is denied even on its own row (account gate)', async () => {
+    const rowId = await seedRow(id.patientA, '2027-01-13', 'pending');
+    const att = await seedAttachment(rowId, 'clean');
+    for (const status of ['pending_review', 'rejected', 'disabled']) {
+      const c = await admin.connect();
+      try {
+        await c.query('BEGIN');
+        await c.query(`SELECT set_config('app.status_reason', 'it reason', true)`);
+        await c.query('UPDATE users SET status = $2::user_status WHERE id = $1', [
+          id.patientUserA,
+          status,
+        ]);
+        await c.query('COMMIT');
+      } finally {
+        c.release();
+      }
+      try {
+        const r = await call('GET', urlPath(rowId, att), as.patientA());
+        expect(r.status).toBe(403);
+        expect(r.json.error.code).not.toBe('INTERNAL_ERROR');
+      } finally {
+        await admin.query(`UPDATE users SET status = 'active' WHERE id = $1`, [id.patientUserA]);
+      }
+    }
+    expect(await auditCount(att)).toBe(0);
+  });
+  it('an attachment id from another row is not found', async () => {
+    const rowId = await seedRow(id.patientA, '2027-01-14', 'pending');
+    const other = await seedRow(id.patientA, '2027-01-15', 'pending');
+    const att = await seedAttachment(other, 'clean');
+    const r = await call('GET', urlPath(rowId, att), as.patientA());
+    expect(r.status).toBe(404);
   });
 });
 describe('V19: patient/caregiver may edit a draft and submit only', () => {

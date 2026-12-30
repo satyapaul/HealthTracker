@@ -42,7 +42,13 @@ import { buildDeps as buildScanDeps } from '../functions/virus-scan/factory';
 import { processObject } from '../functions/virus-scan/scan-service';
 import { createRedisClient } from '../functions/auth/adapters/redis';
 import { makeRedisUploadIntents } from '../functions/followup/adapters/redis-upload-intents';
-import { LOCAL_STORAGE_PREFIX, resolveObjectPath } from '../functions/followup/adapters/fs-storage';
+import {
+  LOCAL_FILES_PREFIX,
+  LOCAL_STORAGE_PREFIX,
+  localSigningSecret,
+  resolveObjectPath,
+  verifyLocalFileQuery,
+} from '../functions/followup/adapters/fs-storage';
 import { SseHub } from '../functions/websocket/adapters/sse-hub';
 interface LambdaResult {
   statusCode: number;
@@ -336,6 +342,67 @@ export async function startRealStack(
     res.writeHead(200, cors);
     res.end();
   }
+  const quarantineDir = path.resolve(
+    env.QUARANTINE_DIR ?? `${storageDir.replace(/\/+$/, '')}-quarantine`
+  );
+  const signingSecret = localSigningSecret(env);
+  const OBJECT_KEY_SHAPE = /^patients\/[^/]+\/rows\/[^/]+\/[^/]+$/;
+  const VIEW_MIME = new Set(['application/pdf', 'image/jpeg', 'image/png']);
+  /**
+   * GET /local-files/view?... — serve a lab report to a holder of a valid,
+   * unexpired HMAC-signed token (issued only for clean attachments). Never reads
+   * outside STORAGE_DIR or from the quarantine dir. Logs nothing about the file.
+   */
+  async function handleLocalGet(
+    res: http.ServerResponse,
+    url: URL,
+    cors: Record<string, string>
+  ): Promise<void> {
+    const deny = (status: number, code: string, message: string): void => {
+      res.writeHead(status, {
+        'content-type': 'application/json',
+        'cache-control': 'no-store',
+        'x-content-type-options': 'nosniff',
+        ...cors,
+      });
+      res.end(envelope(code, message));
+    };
+    const verdict = verifyLocalFileQuery(signingSecret, url.searchParams, Date.now());
+    if (!verdict.ok) {
+      deny(403, 'FORBIDDEN', 'Invalid or expired link');
+      return;
+    }
+    const { key, contentType, filename, disposition } = verdict.claims;
+    const target = resolveObjectPath(storageDir, key);
+    if (
+      !target ||
+      !OBJECT_KEY_SHAPE.test(key) ||
+      !VIEW_MIME.has(contentType) ||
+      target === quarantineDir ||
+      target.startsWith(quarantineDir + path.sep) ||
+      !/^[A-Za-z0-9._ -]{1,120}$/.test(filename)
+    ) {
+      deny(403, 'FORBIDDEN', 'Invalid or expired link');
+      return;
+    }
+    let data: Buffer;
+    try {
+      data = await fs.promises.readFile(target);
+    } catch {
+      deny(404, 'NOT_FOUND', 'File not found');
+      return;
+    }
+    res.writeHead(200, {
+      'content-type': contentType,
+      'content-length': String(data.length),
+      'content-disposition': `${disposition}; filename="${filename}"`,
+      'x-content-type-options': 'nosniff',
+      'cache-control': 'no-store',
+      'referrer-policy': 'no-referrer',
+      ...cors,
+    });
+    res.end(data);
+  }
   const server = http.createServer((req, res) => {
     void (async () => {
       const cors = corsHeaders(req);
@@ -350,6 +417,10 @@ export async function startRealStack(
         const method = req.method ?? 'GET';
         if (method === 'PUT' && pathname.startsWith(LOCAL_STORAGE_PREFIX)) {
           await handleLocalPut(req, res, pathname, cors);
+          return;
+        }
+        if (method === 'GET' && pathname === LOCAL_FILES_PREFIX) {
+          await handleLocalGet(res, url, cors);
           return;
         }
         if (method === 'GET' && pathname === '/events') {
