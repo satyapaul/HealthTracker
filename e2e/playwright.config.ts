@@ -24,6 +24,8 @@ export default defineConfig({
       PORT: String(PORT),
       // Several role logins per run against the same seeded phones.
       OTP_SEND_MAX_PER_HOUR: '1000',
+      // Several new accounts per run (self sign-up journeys).
+      SIGNUP_MAX_PER_HOUR: '1000',
     },
   },
 });
