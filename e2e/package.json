@@ -4,7 +4,8 @@
   "private": true,
   "description": "Playwright end-to-end suite against the local real stack (npm run stack)",
   "scripts": {
-    "e2e": "playwright test"
+    "e2e": "playwright test",
+    "demo:videos": "playwright test -c demo/playwright.demo.config.ts"
   },
   "devDependencies": {
     "@playwright/test": "1.49.1"

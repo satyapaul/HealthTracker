@@ -89,3 +89,19 @@ up and migrated as described above. The serial spec `e2e/tests/stage1.spec.ts`
 onboards a patient with a unique phone and record number per run, then covers
 patient submit + upload, doctor review/prescribe/reply, the patient response,
 chat both ways and notifications. Test output goes to `e2e/test-results/`.
+
+## Demo videos
+
+```sh
+npm run demo:videos
+```
+
+Records `demo-videos/admin`, `patient` and `doctor` (1280x800, on-screen captions) from the
+real UI with Playwright video, using the same stack setup as the e2e suite (port 8099,
+`OTP_SEND_MAX_PER_HOUR=1000`). Sources are `e2e/demo/`; the regression suite is unaffected.
+The order is admin onboards, patient submits, doctor reviews and replies, patient sees the
+response, so the patient video is two clips joined at the end. With ffmpeg on PATH (or
+`FFMPEG=/path/to/ffmpeg`) the output is H.264 MP4; without it the admin and doctor videos are
+WebM and the patient video is `patient-1.webm` and `patient-2.webm`. `demo-videos/` is
+git-ignored. Known gap: the admin Hospital Registry form cannot add a hospital (the API
+requires address and country, which the form lacks); the clip shows the error.

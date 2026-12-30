@@ -33,7 +33,8 @@
     "db:down": "docker-compose down -v",
     "test:e2e": "npm run e2e --workspace @postopcare/e2e",
     "test:integration": "npm run test:integration --workspace @postopcare/api",
-    "prepare": "husky || true"
+    "prepare": "husky || true",
+    "demo:videos": "npm run demo:videos --workspace @postopcare/e2e"
   },
   "devDependencies": {
     "@eslint/js": "9.13.0",
