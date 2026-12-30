@@ -698,6 +698,29 @@ Decisions made on the user's behalf as defaults; none is accepted until a human 
   dev database moments earlier, followed by `flyway repair` on that database. It had not
   been applied anywhere else.
 
+### Stage 1 real adapters (FEAT-002, V29), human sign-off required
+
+- **V29, user-lookup SECURITY DEFINER functions** (`admin_get_user_role`,
+  `admin_list_doctors`, `care_team_user_ids`). Since V17 the app role reads only its own
+  `users` row, so the affiliation endpoint, the admin doctor list and the chat/notification
+  fan-out could not resolve other users. Each function checks the caller inside (42501):
+  the first two admin only; `care_team_user_ids(patient)` admin, the patient's own
+  patient/caregiver session, or the patient's primary or assigned doctor. It returns
+  `(user_id, role)` pairs only. EXECUTE revoked from PUBLIC, granted to the app role,
+  search_path pinned.
+- **Trusted system context.** Reminder cancellation (patients have SELECT only on
+  `milestones`/`reminder_schedules`), the milestone evaluator, the notification dispatcher
+  and system cards run under an admin RLS context whose user id is the seeded system admin
+  (the services pass the literal `'system'`, mapped to that UUID in the pg adapters).
+  System cards go only through `chat_post_system_card` (V24).
+- **Card and notification content.** Follow-up cards carry the pp_date and hospital name
+  only; dose cards are generic text plus a link to the row (no drug names or values).
+  In-app notification payloads are event id, patient id, row id and a deep link.
+- **LOCAL_DEV_OTP=1** switches OTP login to the fixed code 424242 with a no-op SMS gateway.
+  It is ignored when `NODE_ENV=production`. Local use only.
+- Local limits: only the in-app channel exists locally (SMS, WhatsApp, email and the
+  evaluator's SMS/WhatsApp enqueue are no-ops until Stage 2).
+
 ## Resolved (fifth pass, gap 1): patient INSERT of follow_up_rows (V23)
 
 **Requires human sign-off (authorization/RLS).** Decision made on the user's behalf.

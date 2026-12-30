@@ -17,6 +17,8 @@ import type { ReminderCanceller } from './ports/reminders';
 import type { SystemCardPoster } from './ports/system-card';
 import { createPool } from '@postopcare/common';
 import { makePgFollowupDbPort, makePgHospitalLookup } from './adapters/pg';
+import { makePgReminderCanceller } from './adapters/pg-reminders';
+import { makePgFollowupSystemCardPoster } from './adapters/pg-system-card';
 import { consoleLogger } from './logger';
 
 function notWiredDb(): DbPort {
@@ -131,8 +133,8 @@ export function buildDeps(env: NodeJS.ProcessEnv = process.env): FollowupDeps {
     db: pool ? makePgFollowupDbPort(pool) : notWiredDb(),
     hospital: new DbHospitalPort(pool ? makePgHospitalLookup(pool) : notWiredHospitalLookup()),
     s3: notWiredS3(),
-    reminders: noopReminderCanceller(),
-    systemCards: noopSystemCardPoster(),
+    reminders: pool ? makePgReminderCanceller(pool) : noopReminderCanceller(),
+    systemCards: pool ? makePgFollowupSystemCardPoster(pool) : noopSystemCardPoster(),
     uploadIntents: notWiredUploadIntents(),
     clock: { now: () => new Date() },
     ids: { uuid: () => randomUUID() },

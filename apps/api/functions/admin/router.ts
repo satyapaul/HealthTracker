@@ -13,6 +13,12 @@ import {
 } from './handlers/hospitals';
 import { handleAddAffiliation, handleUpdateAffiliation } from './handlers/affiliations';
 
+import {
+  handleAssignDoctor,
+  handleCreateDoctor,
+  handleLinkPatientUser,
+  handleListDoctors,
+} from './handlers/onboarding';
 type RouteHandler = (deps: AdminDeps, req: AdminRequest) => Promise<HttpResponse>;
 
 function normalizePath(path: string): string {
@@ -33,6 +39,24 @@ function resolve(
     return null;
   }
 
+  if (p === '/admin/doctors') {
+    if (m === 'GET') return { handler: handleListDoctors, pathParams: {} };
+    if (m === 'POST') return { handler: handleCreateDoctor, pathParams: {} };
+    return null;
+  }
+  // /admin/patients/{patientId}/user and /admin/patients/{patientId}/assignments
+  const patientUserMatch = /^\/admin\/patients\/([^/]+)\/user$/.exec(p);
+  if (patientUserMatch) {
+    const patientId = decodeURIComponent(patientUserMatch[1]);
+    if (m === 'POST') return { handler: handleLinkPatientUser, pathParams: { patientId } };
+    return null;
+  }
+  const assignMatch = /^\/admin\/patients\/([^/]+)\/assignments$/.exec(p);
+  if (assignMatch) {
+    const patientId = decodeURIComponent(assignMatch[1]);
+    if (m === 'POST') return { handler: handleAssignDoctor, pathParams: { patientId } };
+    return null;
+  }
   // /admin/hospitals/{id}/affiliations
   const affMatch = /^\/admin\/hospitals\/([^/]+)\/affiliations$/.exec(p);
   if (affMatch) {

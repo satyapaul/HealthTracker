@@ -13,6 +13,8 @@ import type {
   MilestoneRepository,
   ReminderQueuePort,
 } from './ports';
+import { createPool } from '@postopcare/common';
+import { makePgEvaluatorDbTransactor, makePgMilestoneDbPort } from './adapters/pg';
 import { consoleLogger } from './logger';
 
 /** Asia/Kolkata is +330 minutes; India has no DST. */
@@ -62,9 +64,21 @@ function notWiredQueue(): ReminderQueuePort {
   };
 }
 
-export function buildMilestoneDeps(_env: NodeJS.ProcessEnv = process.env): MilestoneDeps {
+/**
+ * Local reminder sink (DATABASE_URL): real SMS/WhatsApp delivery is Stage 2, so
+ * a due reminder is marked sent by the evaluator and the enqueue is a no-op.
+ */
+function localQueue(): ReminderQueuePort {
   return {
-    db: notWiredDb(),
+    async enqueue() {
+      /* no SMS/WhatsApp transport locally */
+    },
+  };
+}
+export function buildMilestoneDeps(env: NodeJS.ProcessEnv = process.env): MilestoneDeps {
+  const pool = env.DATABASE_URL ? createPool({ connectionString: env.DATABASE_URL }) : null;
+  return {
+    db: pool ? makePgMilestoneDbPort(pool) : notWiredDb(),
     ids: { uuid: () => randomUUID() },
     clock: { now: () => new Date() },
     logger: consoleLogger,
@@ -72,10 +86,11 @@ export function buildMilestoneDeps(_env: NodeJS.ProcessEnv = process.env): Miles
   };
 }
 
-export function buildEvaluatorDeps(_env: NodeJS.ProcessEnv = process.env): EvaluatorDeps {
+export function buildEvaluatorDeps(env: NodeJS.ProcessEnv = process.env): EvaluatorDeps {
+  const pool = env.DATABASE_URL ? createPool({ connectionString: env.DATABASE_URL }) : null;
   return {
-    db: notWiredEvaluatorDb(),
-    queue: notWiredQueue(),
+    db: pool ? makePgEvaluatorDbTransactor(pool) : notWiredEvaluatorDb(),
+    queue: pool ? localQueue() : notWiredQueue(),
     clock: { now: () => new Date() },
     logger: consoleLogger,
     config: { windowHours: 48 },

@@ -7,6 +7,8 @@
 import { randomUUID } from 'node:crypto';
 import type { ChatDeps } from './deps';
 import type { ChatRepository, DbPort, ConnectionPush, ChatEventQueue } from './ports';
+import { createPool } from '@postopcare/common';
+import { makePgChatDbPort } from './adapters/pg';
 import { consoleLogger } from './logger';
 
 function notWiredDb(): DbPort {
@@ -52,11 +54,23 @@ function notWiredQueue(): ChatEventQueue {
   };
 }
 
-export function buildDeps(_env: NodeJS.ProcessEnv = process.env): ChatDeps {
+/**
+ * Local (DATABASE_URL) queue: the ChatMessageReceived fan-out has no real
+ * transport until Stage 2; in-app delivery is driven by the durable rows.
+ */
+function localQueue(): ChatEventQueue {
   return {
-    db: notWiredDb(),
+    async chatMessageReceived() {
+      /* no transport locally; recipients read their own RLS-scoped rows */
+    },
+  };
+}
+export function buildDeps(env: NodeJS.ProcessEnv = process.env): ChatDeps {
+  const pool = env.DATABASE_URL ? createPool({ connectionString: env.DATABASE_URL }) : null;
+  return {
+    db: pool ? makePgChatDbPort(pool) : notWiredDb(),
     connections: notWiredConnections(),
-    queue: notWiredQueue(),
+    queue: pool ? localQueue() : notWiredQueue(),
     ids: { uuid: () => randomUUID() },
     clock: { now: () => new Date() },
     logger: consoleLogger,

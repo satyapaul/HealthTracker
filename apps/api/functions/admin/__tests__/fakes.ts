@@ -17,7 +17,11 @@ import type {
   HospitalUpdateInput,
   NewAffiliationInput,
   NewHospitalInput,
+  DoctorAccountRecord,
+  LinkPatientUserInput,
+  NewDoctorUserInput,
   SessionContext,
+  UserAccountRecord,
   UserRole,
 } from '../ports/db';
 
@@ -44,6 +48,10 @@ export class FakeDb implements DbPort, AdminRepository {
   public hospitals = new Map<string, HospitalRecord>();
   public affiliations = new Map<string, AffiliationRecord>();
   public users = new Map<string, UserRole>();
+  /** Onboarding state. */
+  public accounts = new Map<string, UserAccountRecord>();
+  public patientNames = new Map<string, string>();
+  public assignments: { doctorId: string; patientId: string }[] = [];
   /** A frozen snapshot of a follow_up_rows engagement, to assert DoD. */
   public followUpSnapshots: { rowId: string; engagementHospitalId: string }[] = [];
 
@@ -192,6 +200,54 @@ export class FakeDb implements DbPort, AdminRepository {
     } as AffiliationRecord;
     this.affiliations.set(id, updated);
     return { ...updated };
+  }
+
+  // ── Onboarding ───────────────────────────────────────────────────────────
+  async listDoctors(): Promise<DoctorAccountRecord[]> {
+    return [...this.accounts.values()]
+      .filter((a) => a.role === 'doctor')
+      .map((a) => ({
+        id: a.id,
+        displayName: a.displayName,
+        email: a.email,
+        phoneNumber: a.phoneNumber,
+        status: a.status,
+        createdAt: this.clock.now().toISOString(),
+      }));
+  }
+  async createDoctorUser(input: NewDoctorUserInput): Promise<UserAccountRecord> {
+    const rec: UserAccountRecord = {
+      id: input.id,
+      role: 'doctor',
+      displayName: input.displayName,
+      email: input.email,
+      phoneNumber: input.phoneNumber,
+      status: 'active',
+      linkedPatientId: null,
+    };
+    this.accounts.set(rec.id, rec);
+    this.users.set(rec.id, 'doctor');
+    return { ...rec };
+  }
+  async getPatientName(patientId: string): Promise<string | null> {
+    return this.patientNames.get(patientId) ?? null;
+  }
+  async linkPatientUser(input: LinkPatientUserInput): Promise<UserAccountRecord> {
+    const rec: UserAccountRecord = {
+      id: input.userId,
+      role: 'patient',
+      displayName: input.displayName,
+      email: null,
+      phoneNumber: input.phoneNumber,
+      status: 'active',
+      linkedPatientId: input.patientId,
+    };
+    this.accounts.set(rec.id, rec);
+    this.users.set(rec.id, 'patient');
+    return { ...rec };
+  }
+  async assignDoctor(doctorId: string, patientId: string): Promise<void> {
+    this.assignments.push({ doctorId, patientId });
   }
 }
 

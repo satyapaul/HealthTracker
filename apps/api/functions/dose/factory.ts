@@ -11,6 +11,7 @@ import type { SystemCardPoster } from './ports/system-card';
 import { consoleLogger } from './logger';
 import { createPool } from '@postopcare/common';
 import { makePgDoseDbPort } from './adapters/pg';
+import { makePgDoseSystemCardPoster } from './adapters/pg-system-card';
 
 function notWiredDb(): DbPort {
   const fail = (): never => {
@@ -49,7 +50,7 @@ export function buildDeps(env: NodeJS.ProcessEnv = process.env): DoseDeps {
   const pool = env.DATABASE_URL ? createPool({ connectionString: env.DATABASE_URL }) : null;
   return {
     db: pool ? makePgDoseDbPort(pool) : notWiredDb(),
-    systemCards: noopSystemCardPoster(),
+    systemCards: pool ? makePgDoseSystemCardPoster(pool) : noopSystemCardPoster(),
     clock: { now: () => new Date() },
     ids: { uuid: () => randomUUID() },
     logger: consoleLogger,

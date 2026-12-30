@@ -8,6 +8,7 @@ import type {
   Clock,
   DeliveryPort,
   ChannelProvider,
+  UserNotificationDb,
 } from './ports';
 import type { Logger } from './logger';
 
@@ -29,5 +30,11 @@ export interface DispatcherDeps {
 export interface SenderDeps {
   provider: ChannelProvider;
   delivery: DeliveryPort;
+  logger: Logger;
+}
+/** Deps for the in-app notification HTTP surface (GET/PATCH /notifications). */
+export interface NotificationHttpDeps {
+  db: UserNotificationDb;
+  clock: Clock;
   logger: Logger;
 }

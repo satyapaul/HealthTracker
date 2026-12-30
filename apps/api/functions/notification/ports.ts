@@ -76,3 +76,27 @@ export interface ChannelProvider {
   /** Send one message. Throws on a hard provider error (triggers retry/DLQ). */
   send(message: ChannelMessage): Promise<void>;
 }
+
+// ── In-app notification reads (HTTP: GET /notifications, PATCH .../read) ────
+export interface NotificationRecord {
+  id: string;
+  eventType: string;
+  /** PHI-free payload: event ids and a deep link only. */
+  payload: Record<string, unknown>;
+  readAt: string | null;
+  createdAt: string;
+}
+/** Runs under the signed-in user's RLS context; rows are also filtered by user id. */
+export interface UserNotificationRepository {
+  setSessionContext(ctx: {
+    userId: string;
+    role: 'patient' | 'caregiver' | 'doctor' | 'admin';
+    patientId: string | null;
+  }): Promise<void>;
+  listForUser(userId: string, limit: number): Promise<NotificationRecord[]>;
+  /** Marks one notification read; null if it is not the user's (or does not exist). */
+  markRead(userId: string, notificationId: string, at: string): Promise<NotificationRecord | null>;
+}
+export interface UserNotificationDb {
+  transaction<T>(fn: (repo: UserNotificationRepository) => Promise<T>): Promise<T>;
+}

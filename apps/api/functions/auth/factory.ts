@@ -6,10 +6,13 @@ import type { AuthConfig, AuthDeps } from './deps';
 import { systemClock } from './ports/clock';
 import { consoleLogger } from './logger';
 import { bcryptHasher, cryptoIds } from './adapters/pure';
+import type { IdGenerator } from './ports/ids';
+import type { SmsGateway } from './ports/sms';
 import { makeGoogleOAuth, makeXOAuth } from './adapters/oauth-http';
 import { makeHttpSmsGateway } from './adapters/sms-http';
 import { createPool } from '@postopcare/common';
 import { makePgDbPort } from './adapters/pg';
+import { makePgAuditWriter } from './adapters/pg-audit';
 import { createRedisClient, makeIoRedisPort } from './adapters/redis';
 import {
   makeAuditWriter,
@@ -44,16 +47,42 @@ export function buildConfig(env: Env): AuthConfig {
   };
 }
 
+/** Fixed local development OTP. Never used when LOCAL_DEV_OTP is unset. */
+export const LOCAL_DEV_OTP_CODE = '424242';
+
+/**
+ * LOCAL_DEV_OTP=1 switches OTP login to the fixed code with a no-op SMS gateway
+ * (no SMS provider locally). Ignored when NODE_ENV=production so a stray flag in
+ * a deployed environment cannot weaken login.
+ */
+export function isLocalDevOtp(env: Env): boolean {
+  return env.LOCAL_DEV_OTP === '1' && env.NODE_ENV !== 'production';
+}
+
+function localDevIds(): IdGenerator {
+  return { ...cryptoIds, otpCode: () => LOCAL_DEV_OTP_CODE };
+}
+
+function noopSms(): SmsGateway {
+  return {
+    async send() {
+      /* local only: nothing is sent, nothing is logged */
+    },
+  };
+}
+
 export function buildDeps(env: Env): AuthDeps {
   const secrets = makeSecretsProvider();
+  const localOtp = isLocalDevOtp(env);
+  const pool = env.DATABASE_URL ? createPool({ connectionString: env.DATABASE_URL }) : null;
 
   return {
     // Real adapters when DATABASE_URL / REDIS_URL are provided (local dev and
     // integration). In a deployed Lambda those are not set yet — DB credentials
     // must come from Secrets Manager (not wired) — so we keep the fail-fast
     // not-wired stubs rather than pretend to connect.
-    db: env.DATABASE_URL
-      ? makePgDbPort(createPool({ connectionString: env.DATABASE_URL }))
+    db: pool
+      ? makePgDbPort(pool)
       : makeDbPort({
           proxyEndpoint: strEnv(env, 'DB_PROXY_ENDPOINT'),
           dbName: strEnv(env, 'DB_NAME'),
@@ -88,18 +117,20 @@ export function buildDeps(env: Env): AuthDeps {
       },
       secrets
     ),
-    sms: makeHttpSmsGateway(
-      {
-        endpoint: strEnv(env, 'SMS_API_ENDPOINT'),
-        apiSecretArn: strEnv(env, 'SMS_API_SECRET_ID') || strEnv(env, 'SMS_API_SECRET_ARN'),
-        sender: strEnv(env, 'SMS_SENDER_ID'),
-      },
-      secrets
-    ),
-    audit: makeAuditWriter(),
+    sms: localOtp
+      ? noopSms()
+      : makeHttpSmsGateway(
+          {
+            endpoint: strEnv(env, 'SMS_API_ENDPOINT'),
+            apiSecretArn: strEnv(env, 'SMS_API_SECRET_ID') || strEnv(env, 'SMS_API_SECRET_ARN'),
+            sender: strEnv(env, 'SMS_SENDER_ID'),
+          },
+          secrets
+        ),
+    audit: pool ? makePgAuditWriter(pool) : makeAuditWriter(),
     hasher: bcryptHasher,
     clock: systemClock,
-    ids: cryptoIds,
+    ids: localOtp ? localDevIds() : cryptoIds,
     logger: consoleLogger,
     config: buildConfig(env),
   };

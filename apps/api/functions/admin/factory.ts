@@ -7,6 +7,8 @@
 import { randomUUID } from 'node:crypto';
 import type { AdminConfig, AdminDeps } from './deps';
 import type { AdminRepository, DbPort } from './ports/db';
+import { createPool } from '@postopcare/common';
+import { makePgAdminDbPort } from './adapters/pg';
 import { consoleLogger } from './logger';
 
 function notWiredDb(): DbPort {
@@ -29,6 +31,11 @@ function notWiredDb(): DbPort {
         hasPrimaryAffiliation: async () => fail(),
         addAffiliation: async () => fail(),
         updateAffiliation: async () => fail(),
+        listDoctors: async () => fail(),
+        createDoctorUser: async () => fail(),
+        getPatientName: async () => fail(),
+        linkPatientUser: async () => fail(),
+        assignDoctor: async () => fail(),
       };
       return fn(repo);
     },
@@ -40,9 +47,12 @@ const DEFAULT_CONFIG: AdminConfig = {
   maxPageSize: 100,
 };
 
-export function buildDeps(_env: NodeJS.ProcessEnv = process.env): AdminDeps {
+export function buildDeps(env: NodeJS.ProcessEnv = process.env): AdminDeps {
+  // Real Postgres adapter when DATABASE_URL is provided (local dev /
+  // integration); otherwise the fail-fast not-wired stub is kept.
+  const pool = env.DATABASE_URL ? createPool({ connectionString: env.DATABASE_URL }) : null;
   return {
-    db: notWiredDb(),
+    db: pool ? makePgAdminDbPort(pool) : notWiredDb(),
     clock: { now: () => new Date() },
     ids: { uuid: () => randomUUID() },
     logger: consoleLogger,

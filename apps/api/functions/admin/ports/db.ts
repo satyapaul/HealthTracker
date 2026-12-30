@@ -103,6 +103,36 @@ export interface AffiliationUpdateInput {
   status?: AffiliationStatus;
 }
 
+// ── Onboarding (Stage 1; V28/V29 SECURITY DEFINER functions) ──────────────────
+export interface UserAccountRecord {
+  id: string;
+  role: UserRole;
+  displayName: string;
+  email: string | null;
+  phoneNumber: string | null;
+  status: string;
+  linkedPatientId: string | null;
+}
+export interface DoctorAccountRecord {
+  id: string;
+  displayName: string;
+  email: string | null;
+  phoneNumber: string | null;
+  status: string;
+  createdAt: string;
+}
+export interface NewDoctorUserInput {
+  id: string;
+  displayName: string;
+  email: string | null;
+  phoneNumber: string | null;
+}
+export interface LinkPatientUserInput {
+  userId: string;
+  patientId: string;
+  displayName: string;
+  phoneNumber: string;
+}
 /** Transaction-scoped admin repository. */
 export interface AdminRepository {
   setSessionContext(ctx: SessionContext): Promise<void>;
@@ -124,6 +154,17 @@ export interface AdminRepository {
   hasPrimaryAffiliation(doctorId: string): Promise<boolean>;
   addAffiliation(input: NewAffiliationInput): Promise<AffiliationRecord>;
   updateAffiliation(id: string, input: AffiliationUpdateInput): Promise<AffiliationRecord | null>;
+  // ── Onboarding ───────────────────────────────────────────────────────────────
+  /** Active and inactive doctor accounts (admin_list_doctors). */
+  listDoctors(): Promise<DoctorAccountRecord[]>;
+  /** Create a doctor login (users row + sms identity when a phone is given). */
+  createDoctorUser(input: NewDoctorUserInput): Promise<UserAccountRecord>;
+  /** The patient chart's display name, or null if the chart does not exist. */
+  getPatientName(patientId: string): Promise<string | null>;
+  /** Create the patient login linked to an existing chart. */
+  linkPatientUser(input: LinkPatientUserInput): Promise<UserAccountRecord>;
+  /** Assign a doctor to a patient (doctor_patient_assignments). */
+  assignDoctor(doctorId: string, patientId: string): Promise<void>;
 }
 
 /** DB port entrypoint: run work inside a single transaction. */
