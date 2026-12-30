@@ -17,6 +17,7 @@ import { OtpVerifyPanel } from './OtpVerifyPanel';
 export function WelcomePage() {
   const navigate = useNavigate();
   const [phone, setPhone] = useState('');
+  const [signupRole, setSignupRole] = useState<'patient' | 'doctor'>('patient');
   const [challengeId, setChallengeId] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -50,11 +51,14 @@ export function WelcomePage() {
       <OtpVerifyPanel
         challengeId={challengeId}
         phoneHint={`+91 ${phone}`}
+        signupRole={signupRole}
         onBack={() => setChallengeId(null)}
         onVerified={() => {
           // Route to the signed-in user's portal based on the resolved role.
           const session = getSession();
-          navigate(session ? homePathForRole(session.role) : '/app/home', { replace: true });
+          navigate(session ? homePathForRole(session.role, session.accountStatus) : '/app/home', {
+            replace: true,
+          });
         }}
       />
     );
@@ -125,6 +129,25 @@ export function WelcomePage() {
           error={error ?? undefined}
         />
 
+        <fieldset
+          style={{ border: 'none', padding: 0, margin: '20px 0 0', display: 'flex', gap: '20px' }}
+        >
+          <legend style={{ fontWeight: 600, fontSize: '15px', marginBottom: '8px' }}>
+            New here? Sign up as
+          </legend>
+          {(['patient', 'doctor'] as const).map((r) => (
+            <label key={r} style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <input
+                type="radio"
+                name="signupRole"
+                value={r}
+                checked={signupRole === r}
+                onChange={() => setSignupRole(r)}
+              />
+              {r === 'patient' ? 'I am a patient' : 'I am a doctor'}
+            </label>
+          ))}
+        </fieldset>
         <div style={{ flex: 1 }} />
 
         <Button

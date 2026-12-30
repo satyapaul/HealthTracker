@@ -5,6 +5,7 @@ import { useSession } from '../../auth/useSession';
 import { patientApi } from '../../api/endpoints';
 import { ApiError } from '../../api/client';
 import type { FollowUpRow } from '../../api/types';
+import { FindDoctorPrompt } from './FindDoctorPrompt';
 
 interface Stat {
   label: string;
@@ -50,6 +51,7 @@ export function HomePage() {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '24px' }}>
       <GreetingHeader />
+      <FindDoctorPrompt />
 
       <div className="grid-cols-desktop-2">
         {/* Next follow-up due */}

@@ -5,6 +5,7 @@ import { authApi } from '../../api/endpoints';
 import { clearSession } from '../../api/session';
 
 const LINKS = [
+  { to: '/admin/review', label: 'Review Queue' },
   { to: '/admin/onboard', label: 'Onboard Patient' },
   { to: '/admin/doctors', label: 'Doctor Accounts' },
   { to: '/admin/hospitals', label: 'Hospital Registry' },

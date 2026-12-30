@@ -5,6 +5,64 @@
 
 export type UserRole = 'patient' | 'caregiver' | 'doctor' | 'admin';
 
+/** users.status as returned by /auth/me and /onboarding/status. */
+export type AccountStatus =
+  | 'active'
+  | 'pending_verification'
+  | 'disabled'
+  | 'pending_review'
+  | 'rejected';
+
+/** Hospital option for the sign-up profile forms (GET /onboarding/hospitals). */
+export interface OnboardingHospital {
+  id: string;
+  hospitalName: string;
+}
+
+/** GET /onboarding/status. The rejection reason is shown to its owner only. */
+export interface OnboardingStatus {
+  status: AccountStatus;
+  role: UserRole;
+  rejectionReason: string | null;
+}
+
+/** Minimal doctor search hit (GET /onboarding/doctors): name and hospital only. */
+export interface DoctorSearchResult {
+  doctorId: string;
+  displayName: string;
+  hospitalId: string;
+  hospitalName: string;
+}
+
+/** One entry of the admin review queue (GET /admin/onboarding/queue). */
+export interface ReviewQueueEntry {
+  userId: string;
+  role: UserRole;
+  status: AccountStatus;
+  displayName: string | null;
+  phoneNumber: string | null;
+  createdAt: string;
+  lastReason: string | null;
+  patient: {
+    id: string;
+    name: string | null;
+    maxId: string | null;
+    ageYears: number | null;
+    sex: string | null;
+    dateOfOperation: string | null;
+    diagnosis: string | null;
+    histopathology: string | null;
+    anastomosisType: string | null;
+    procedureHospitalId: string | null;
+  } | null;
+  doctor: {
+    hospitalId: string | null;
+    hospitalName: string | null;
+    roleAtHospital: string | null;
+  } | null;
+  possibleDuplicate: boolean;
+}
+
 export interface PatientChart {
   id: string;
   name: string;

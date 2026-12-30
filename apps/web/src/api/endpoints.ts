@@ -17,7 +17,12 @@ import type {
   HospitalRecord,
   HospitalSummary,
   NotificationItem,
+  AccountStatus,
+  DoctorSearchResult,
+  OnboardingHospital,
+  OnboardingStatus,
   PatientChart,
+  ReviewQueueEntry,
 } from './types';
 
 // ── Auth (SPEC §12 / WP 1.1) — contract: apps/api/functions/auth ────────────
@@ -34,7 +39,7 @@ export interface OtpSendResult {
 export interface OtpVerifyResult {
   sessionToken: string;
   expiresAt: string;
-  user: { id: string; role: UserRoleName; displayName: string };
+  user: { id: string; role: UserRoleName; displayName: string; status?: AccountStatus };
 }
 
 /** GET /auth/me response. */
@@ -43,7 +48,7 @@ export interface MeResult {
   role: UserRoleName;
   displayName: string;
   email: string | null;
-  status: string;
+  status: AccountStatus;
   linkedPatientId: string | null;
 }
 
@@ -51,9 +56,17 @@ export const authApi = {
   /** Start an SMS OTP sign-in (phone must be E.164). */
   requestOtp: (phoneE164: string) =>
     api.post<OtpSendResult>('/auth/otp/send', { phone_number: phoneE164 }, { auth: false }),
-  /** Verify an OTP code; returns the opaque session token + minimal user. */
-  verifyOtp: (challengeId: string, otp: string) =>
-    api.post<OtpVerifyResult>('/auth/otp/verify', { challengeId, otp }, { auth: false }),
+  /**
+   * Verify an OTP code; returns the opaque session token + minimal user.
+   * `signupRole` only matters for a first-time sign-in (the server ignores it for
+   * an existing account); it is always sent so a new user gets the chosen role.
+   */
+  verifyOtp: (challengeId: string, otp: string, signupRole: 'patient' | 'doctor' = 'patient') =>
+    api.post<OtpVerifyResult>(
+      '/auth/otp/verify',
+      { challengeId, otp, signupRole },
+      { auth: false }
+    ),
   /** Resolve the signed-in user (role + linked patient) for the stored token. */
   me: () => api.get<MeResult>('/auth/me'),
   /** Revoke the current session server-side. */
@@ -73,7 +86,38 @@ export const patientApi = {
   /** Patient/caregiver-editable contact + reminder fields only. */
   updateProfile: (patientId: string, body: ProfileUpdateBody) =>
     api.patch<PatientChart>(`/patients/${patientId}`, body),
+  /** Application profile edit (server allows it while pending_review/rejected only). */
+  updateApplication: (patientId: string, body: ApplicationChartBody) =>
+    api.patch<PatientChart>(`/patients/${patientId}`, body),
 };
+
+// ── Self-onboarding (sign-up status, doctor profile, find a doctor) ─────────
+export const onboardingApi = {
+  status: () => api.get<OnboardingStatus>('/onboarding/status'),
+  hospitals: () => api.get<{ hospitals: OnboardingHospital[] }>('/onboarding/hospitals'),
+  /** Doctor only: submit name + hospital for review. */
+  doctorProfile: (body: { displayName: string; hospitalId: string; roleAtHospital?: string }) =>
+    api.put<{ submitted: boolean }>('/onboarding/doctor-profile', body),
+  /** Rejected user: send the corrected application back for review. */
+  reapply: () => api.post<{ status: AccountStatus }>('/onboarding/reapply'),
+  searchDoctors: (q: string) =>
+    api.get<{ doctors: DoctorSearchResult[] }>('/onboarding/doctors', { query: { q } }),
+  connectDoctor: (doctorId: string) =>
+    api.post<{ connected: boolean }>('/onboarding/connect-doctor', { doctorId }),
+};
+/** Header fields a patient may edit only while the application is pending or rejected. */
+export interface ApplicationChartBody {
+  name?: string;
+  ageYears?: number;
+  sex?: string;
+  maxId?: string;
+  dateOfOperation?: string;
+  diagnosis?: string;
+  histopathology?: string;
+  anastomosisType?: string;
+  procedureHospitalId?: string;
+}
+
 /** Fields a patient may change on their own chart (admin-only fields excluded). */
 export interface ProfileUpdateBody {
   contactEmail?: string;
@@ -272,6 +316,14 @@ export const adminApi = {
     api.post<{ id: string; hospitalCode: string; status: string }>('/admin/hospitals', body),
   setHospitalStatus: (id: string, status: 'active' | 'inactive') =>
     api.patch<{ id: string; status: string }>(`/admin/hospitals/${id}/status`, { status }),
+  reviewQueue: (status: 'pending_review' | 'rejected') =>
+    api.get<{ items: ReviewQueueEntry[] }>('/admin/onboarding/queue', { query: { status } }),
+  approveUser: (userId: string) =>
+    api.post<{ userId: string; status: AccountStatus }>(`/admin/onboarding/${userId}/approve`),
+  rejectUser: (userId: string, reason: string) =>
+    api.post<{ userId: string; status: AccountStatus }>(`/admin/onboarding/${userId}/reject`, {
+      reason,
+    }),
   addAffiliation: (hospitalId: string, doctorId: string) =>
     api.post<{ affiliationId: string }>(`/admin/hospitals/${hospitalId}/affiliations`, {
       doctorId,

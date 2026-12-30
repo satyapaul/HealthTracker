@@ -13,6 +13,10 @@ import { UploadReportPage } from './pages/patient/UploadReportPage';
 import { ChatPage } from './pages/patient/ChatPage';
 import { CareTeamPage } from './pages/patient/CareTeamPage';
 import { ProfilePage } from './pages/patient/ProfilePage';
+import { FindDoctorPage } from './pages/patient/FindDoctorPage';
+import { ApplicationStatusPage } from './pages/patient/ApplicationStatusPage';
+import { DoctorApplicationPage } from './pages/doctor/DoctorApplicationPage';
+import { ReviewQueuePage } from './pages/admin/ReviewQueuePage';
 import { PostOpOrdersPage } from './pages/doctor/PostOpOrdersPage';
 import { DoctorChatPage } from './pages/doctor/DoctorChatPage';
 import { AdminLayout } from './pages/admin/AdminLayout';
@@ -37,6 +41,15 @@ export function App() {
       <Route path="/splash" element={<SplashPage />} />
       <Route path="/welcome" element={<WelcomePage />} />
 
+      {/* Sign-up application (pending review / rejected) */}
+      <Route
+        path="/application"
+        element={
+          <RequireAuth roles={['patient', 'doctor']} allowPending>
+            <ApplicationRoute />
+          </RequireAuth>
+        }
+      />
       {/* Patient full-screen flows (outside the tab shell) */}
       <Route
         path="/app/submit"
@@ -108,6 +121,7 @@ export function App() {
           </RequireAuth>
         }
       >
+        <Route path="review" element={<ReviewQueuePage />} />
         <Route path="onboard" element={<OnboardPatientPage />} />
         <Route path="doctors" element={<DoctorAccountsPage />} />
         <Route path="hospitals" element={<HospitalRegistryPage />} />
@@ -122,7 +136,21 @@ export function App() {
 /** Send signed-in users to their portal; everyone else to the splash. */
 function RootRedirect() {
   const session = useSession();
-  return <Navigate to={session ? homePathForRole(session.role) : '/splash'} replace />;
+  return (
+    <Navigate
+      to={session ? homePathForRole(session.role, session.accountStatus) : '/splash'}
+      replace
+    />
+  );
+}
+
+/** Active users go on to their portal; pending or rejected ones see their application. */
+function ApplicationRoute() {
+  const session = useSession();
+  if (!session?.accountStatus) {
+    return <Navigate to={session ? homePathForRole(session.role) : '/welcome'} replace />;
+  }
+  return session.role === 'doctor' ? <DoctorApplicationPage /> : <ApplicationStatusPage />;
 }
 
 /** Patient tab routes rendered inside the bottom-tab shell. */
@@ -134,6 +162,7 @@ function PatientRoutes() {
         <Route path="chart" element={<FollowUpHistoryPage />} />
         <Route path="chat" element={<ChatPage />} />
         <Route path="care-team" element={<CareTeamPage />} />
+        <Route path="find-doctor" element={<FindDoctorPage />} />
         <Route path="profile" element={<ProfilePage />} />
         <Route path="*" element={<Navigate to="/app/home" replace />} />
       </Routes>

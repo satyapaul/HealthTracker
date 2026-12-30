@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { Card } from '../../ui';
 import { useSession } from '../../auth/useSession';
 import { patientApi } from '../../api/endpoints';
@@ -39,6 +40,9 @@ export function CareTeamPage() {
       {doctors?.length === 0 && (
         <Card>
           <p style={{ color: 'var(--color-text-muted)' }}>No doctors are assigned yet.</p>
+          <Link to="/app/find-doctor" style={{ color: 'var(--color-primary)', fontWeight: 600 }}>
+            Find your doctor
+          </Link>
         </Card>
       )}
       {(doctors ?? []).map((d, i) => (

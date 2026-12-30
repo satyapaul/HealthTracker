@@ -2,12 +2,14 @@ import { useState } from 'react';
 import { Button, TextField } from '../../ui';
 import { authApi } from '../../api/endpoints';
 import { ApiError } from '../../api/client';
-import { setSession, clearSession } from '../../api/session';
+import { setSession, clearSession, sessionStatusOf } from '../../api/session';
 
 export interface OtpVerifyPanelProps {
   challengeId: string;
   /** Masked/partial phone shown back to the user. */
   phoneHint: string;
+  /** Role chosen on the welcome screen; only used when the number is new. */
+  signupRole?: 'patient' | 'doctor';
   onBack: () => void;
   onVerified: () => void;
 }
@@ -16,6 +18,7 @@ export interface OtpVerifyPanelProps {
 export function OtpVerifyPanel({
   challengeId,
   phoneHint,
+  signupRole = 'patient',
   onBack,
   onVerified,
 }: OtpVerifyPanelProps) {
@@ -32,7 +35,7 @@ export function OtpVerifyPanel({
     }
     setSubmitting(true);
     try {
-      const result = await authApi.verifyOtp(challengeId, digits);
+      const result = await authApi.verifyOtp(challengeId, digits, signupRole);
       // Store the opaque token first so the follow-up /auth/me call is
       // authenticated, then resolve role + linked patient from the profile.
       setSession({ token: result.sessionToken, role: result.user.role });
@@ -41,6 +44,7 @@ export function OtpVerifyPanel({
         token: result.sessionToken,
         role: me.role,
         patientId: me.linkedPatientId ?? undefined,
+        accountStatus: sessionStatusOf(me.status),
       });
       onVerified();
     } catch (err) {

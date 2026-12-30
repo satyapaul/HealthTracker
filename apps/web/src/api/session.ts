@@ -14,6 +14,16 @@ export interface SessionInfo {
   role: 'patient' | 'caregiver' | 'doctor' | 'admin';
   /** Present for patient/caregiver sessions only. */
   patientId?: string;
+  /**
+   * Set only while the account awaits admin review or was rejected. Absent means
+   * active. UX routing hint only; the API and RLS enforce the real gate.
+   */
+  accountStatus?: 'pending_review' | 'rejected';
+}
+
+/** Session routing hint for an account status (undefined when active or other). */
+export function sessionStatusOf(status: string | null | undefined): SessionInfo['accountStatus'] {
+  return status === 'pending_review' || status === 'rejected' ? status : undefined;
 }
 
 type Listener = (s: SessionInfo | null) => void;
