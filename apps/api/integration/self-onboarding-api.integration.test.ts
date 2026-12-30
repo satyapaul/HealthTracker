@@ -244,6 +244,47 @@ describe('pending and rejected users are refused by the API', () => {
   });
 });
 
+describe('disabled users are refused by the patient API', () => {
+  it('a disabled patient and caregiver get 403 on get, list and update of the chart', async () => {
+    const pid = randomUUID();
+    const pu = randomUUID();
+    const cg = randomUUID();
+    createdUsers.push(pu, cg);
+    createdPatients.push(pid);
+    await admin.query(`INSERT INTO patients (id, name, max_id) VALUES ($1,$2,$3)`, [
+      pid,
+      `Disabled ${run}`,
+      `DIS-${pid}`,
+    ]);
+    await admin.query(
+      `INSERT INTO users (id, role, display_name, email, status, linked_patient_id) VALUES
+         ($1,'patient','Dis P',$3,'active',$5), ($2,'caregiver','Dis C',$4,'active',$5)`,
+      [pu, cg, `${pu}@api-it.invalid`, `${cg}@api-it.invalid`, pid]
+    );
+    const principals: Principal[] = [
+      { userId: pu, role: 'patient', patientId: pid },
+      { userId: cg, role: 'caregiver', patientId: pid },
+    ];
+    for (const p of principals) {
+      expect((await call('patient', 'GET', `/patients/${pid}`, p)).status).toBe(200);
+    }
+    await admin.query(`UPDATE users SET status = 'disabled' WHERE id = ANY($1)`, [[pu, cg]]);
+    for (const p of principals) {
+      expectGated(await call('patient', 'GET', `/patients/${pid}`, p), 'disabled');
+      expectGated(await call('patient', 'GET', '/patients', p), 'disabled');
+      expectGated(
+        await call('patient', 'PATCH', `/patients/${pid}`, p, { phoneNumber: '+910000000000' }),
+        'disabled'
+      );
+    }
+    const [row] = await rows<{ phone_number: string | null }>(
+      admin,
+      'SELECT phone_number FROM patients WHERE id = $1',
+      [pid]
+    );
+    expect(row.phone_number).toBeNull();
+  });
+});
 describe('header self-edit until approval, then search and connect', () => {
   it('walks sign-up, edit, approval, lock, search, connect and a second connect', async () => {
     const doctorId = await seedActiveDoctor(`Dr Searchable ${run}`);

@@ -195,6 +195,22 @@ export async function createPatient(
   return record;
 }
 
+/** Own-chart access statuses (pending/rejected self-onboarding is intentional). */
+const OWN_CHART_STATUSES: ReadonlySet<string> = new Set(['active', 'pending_review', 'rejected']);
+/**
+ * API-layer twin of the V33 patients gate: a patient/caregiver whose account is
+ * disabled, pending_verification or missing may not read or write the chart.
+ */
+async function assertOwnChartAccess(
+  repo: { getAccountStatus(): Promise<string | null> },
+  principal: Principal
+): Promise<void> {
+  if (principal.role !== 'patient' && principal.role !== 'caregiver') return;
+  const status = await repo.getAccountStatus();
+  if (status === null || !OWN_CHART_STATUSES.has(status)) {
+    throw new AccountStatusError(status ?? 'unknown');
+  }
+}
 /**
  * Read a chart by id. RLS scopes visibility; a chart the principal cannot see
  * surfaces as NOT_FOUND (we do not distinguish "exists but forbidden" to avoid
@@ -206,10 +222,13 @@ export async function getPatientById(
   id: string
 ): Promise<PatientView> {
   const ctx = sessionContextFor(principal);
-  const record = await deps.db.transaction(async (repo) => {
-    await repo.setSessionContext(ctx);
-    return repo.findPatientById(id);
-  });
+  const record = await deps.db
+    .transaction(async (repo) => {
+      await repo.setSessionContext(ctx);
+      await assertOwnChartAccess(repo, principal);
+      return repo.findPatientById(id);
+    })
+    .catch(mapConstraintError);
 
   if (!record) {
     throw new AppError('NOT_FOUND', 'Patient chart not found');
@@ -230,10 +249,13 @@ export async function listPatients(
   principal: Principal
 ): Promise<PatientView[]> {
   const ctx = sessionContextFor(principal);
-  const records = await deps.db.transaction(async (repo) => {
-    await repo.setSessionContext(ctx);
-    return repo.listPatients();
-  });
+  const records = await deps.db
+    .transaction(async (repo) => {
+      await repo.setSessionContext(ctx);
+      await assertOwnChartAccess(repo, principal);
+      return repo.listPatients();
+    })
+    .catch(mapConstraintError);
 
   deps.logger.info('patient.chart.list', {
     actorRole: principal.role,
@@ -393,6 +415,7 @@ export async function updatePatient(
   const record = await deps.db
     .transaction(async (repo) => {
       await repo.setSessionContext(ctx);
+      await assertOwnChartAccess(repo, principal);
       if (principal.role !== 'admin') {
         // Admin-only columns: a non-admin may re-send the current value (no
         // change) but never change it. The DB triggers (V18, V26) are the backstop.

@@ -18,7 +18,11 @@ import { VIRTUAL_HOSPITAL_ID, makeAdminPool, makeAppPool, rows } from './db';
 
 const run = randomUUID().slice(0, 8);
 const tag = `Zq${run}`;
-type Ctx = { userId: string; role: 'patient' | 'doctor' | 'admin'; patientId: string | null };
+type Ctx = {
+  userId: string;
+  role: 'patient' | 'caregiver' | 'doctor' | 'admin';
+  patientId: string | null;
+};
 type Signed = { id: string; patientId: string | null };
 
 const adminUser = randomUUID();
@@ -330,6 +334,64 @@ describe('RLS activity gate: pending and rejected patients', () => {
       to_status: 'active',
     });
   });
+});
+
+describe('RLS activity gate: disabled and pending_verification patient and caregiver', () => {
+  it.each(['disabled', 'pending_verification'])(
+    'a %s patient or caregiver reads and writes nothing on patients and PHI tables',
+    async (st) => {
+      const p = await seedActivePatient(`${tag} ${st}`);
+      const pid = p.patientId as string;
+      const cg = randomUUID();
+      createdUsers.push(cg);
+      await admin.query(
+        `INSERT INTO users (id, role, display_name, email, status, linked_patient_id)
+         VALUES ($1,'caregiver',$2,$3,'active',$4)`,
+        [cg, `${tag} cg`, `${cg}@onb-it.invalid`, pid]
+      );
+      const thread = randomUUID();
+      await admin.query(
+        `INSERT INTO follow_up_rows (patient_id, pp_date, status, lab_values, patient_reported_doses,
+                                     engagement_hospital_id, engagement_hospital_name)
+         VALUES ($1,'2032-02-01','pending','{"hb":10}','{}',$2,'Virtual')`,
+        [pid, VIRTUAL_HOSPITAL_ID]
+      );
+      await admin.query(
+        `INSERT INTO chat_threads (id, patient_id, thread_type) VALUES ($1,$2,'patient_care_team')`,
+        [thread, pid]
+      );
+      const ctxs: Ctx[] = [ctxPatient(p), { userId: cg, role: 'caregiver', patientId: pid }];
+      // Active: both see their data (guards against a vacuous test).
+      for (const c of ctxs) {
+        expect(await count(c, 'patients', 'id = $1', pid)).toBe(1);
+        expect(await count(c, 'follow_up_rows', 'patient_id = $1', pid)).toBe(1);
+      }
+      await admin.query(`UPDATE users SET status = $2 WHERE id = ANY($1)`, [[p.id, cg], st]);
+      for (const c of ctxs) {
+        expect(await count(c, 'patients', 'id = $1', pid)).toBe(0);
+        expect(await count(c, 'follow_up_rows', 'patient_id = $1', pid)).toBe(0);
+        expect(await count(c, 'chat_threads', 'patient_id = $1', pid)).toBe(0);
+        const upd = await asApp(c, `UPDATE patients SET diagnosis = 'x' WHERE id = $1`, [pid]);
+        expect(upd.rowCount).toBe(0);
+        await expect(
+          asApp(
+            c,
+            `INSERT INTO follow_up_rows (patient_id, pp_date, status, lab_values, patient_reported_doses,
+                                         engagement_hospital_id, engagement_hospital_name)
+             VALUES ($1,'2032-04-01','draft','{"hb":9}','{}','${VIRTUAL_HOSPITAL_ID}','Virtual')`,
+            [pid]
+          )
+        ).rejects.toMatchObject({ code: '42501' });
+      }
+      // The row itself is untouched.
+      const [row] = await rows<{ diagnosis: string | null }>(
+        admin,
+        'SELECT diagnosis FROM patients WHERE id = $1',
+        [pid]
+      );
+      expect(row.diagnosis).not.toBe('x');
+    }
+  );
 });
 
 describe('RLS activity gate: pending doctor', () => {

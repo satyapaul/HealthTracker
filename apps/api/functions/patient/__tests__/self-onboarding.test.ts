@@ -183,3 +183,23 @@ describe('inactive accounts on the doctor and care-team paths', () => {
     ).toBe(200);
   });
 });
+
+describe('disabled or unverified patient accounts are refused on the chart endpoints', () => {
+  it.each(['disabled', 'pending_verification'])(
+    'a %s patient gets 403 on GET and PATCH',
+    async (status) => {
+      const b = makeBundle();
+      await seedChart(b);
+      b.db.accountStatus = status;
+      const get = await route(
+        b.deps,
+        req({ method: 'GET', path: `/patients/${ID}`, principal: patientP })
+      );
+      expect(get.statusCode).toBe(403);
+      expect(parse(get.body).error?.details).toEqual({ accountStatus: status });
+      const res = await patch(b, patientP, { phoneNumber: '+910000000000' });
+      expect(res.statusCode).toBe(403);
+      expect(parse(res.body).error?.details).toEqual({ accountStatus: status });
+    }
+  );
+});

@@ -904,4 +904,9 @@ only while `pending_review` or `rejected` (`primary_doctor_id` stays admin-only)
 SECURITY DEFINER functions; `patient_connect_doctor` switches `app.current_role` to admin for one
 UPDATE inside the function and restores it. `auth_create_user` is still present until the signup
 FEAT switches the adapter to `auth_signup_user`; a later migration must drop it.
+V33 adds `patients_patient_status_gate` (RESTRICTIVE): patient/caregiver sessions need status
+`active`, `pending_review` or `rejected` on `patients`; disabled/pending_verification see and write
+nothing, and the patient service mirrors it in the API layer. Triggers on `patients` are only
+`updated_at` and the V18/V26 guards, none records the actor role, so the temporary admin role
+switch in `patient_connect_doctor` leaves no wrong-actor audit data (sign-off item).
 Tests: `apps/api/integration/self-onboarding-rls.integration.test.ts`.
