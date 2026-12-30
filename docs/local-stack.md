@@ -74,3 +74,18 @@ Centre), plus the system Virtual Hospital from V8.
 SMS/WhatsApp/email delivery, Google/X OAuth, Secrets Manager, S3 (replaced by the
 filesystem), ClamAV (replaced by the EICAR check), DynamoDB, API Gateway WebSocket
 (replaced by SSE), and the SQS channel queues.
+
+## End-to-end tests (Playwright)
+
+```sh
+npm install
+npx playwright install chromium   # once
+npm run test:e2e
+```
+
+Playwright (`e2e/`) starts `npm run stack` itself on port 8099 (it never reuses a
+running server) with `OTP_SEND_MAX_PER_HOUR=1000`, so Postgres and Redis must be
+up and migrated as described above. The serial spec `e2e/tests/stage1.spec.ts`
+onboards a patient with a unique phone and record number per run, then covers
+patient submit + upload, doctor review/prescribe/reply, the patient response,
+chat both ways and notifications. Test output goes to `e2e/test-results/`.

@@ -25,3 +25,6 @@ coverage/
 
 # Workflow working notes (plans, reviews, gate files)
 .agents/
+# Playwright output
+e2e/test-results/
+e2e/playwright-report/

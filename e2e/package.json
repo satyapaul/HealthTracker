@@ -1,0 +1,12 @@
+{
+  "name": "@postopcare/e2e",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Playwright end-to-end suite against the local real stack (npm run stack)",
+  "scripts": {
+    "e2e": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.49.1"
+  }
+}

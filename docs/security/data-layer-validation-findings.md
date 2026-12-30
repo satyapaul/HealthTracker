@@ -828,10 +828,20 @@ All violations raise SQLSTATE 42501 (-> DbPermissionError -> 403 where an API pa
 
 ## Not done / out of scope
 
-- Real adapters exist for **auth** (DB + Redis), **patient** and **followup**
-  (DB + hospital lookup), **dose** and **hospital**. The other 6 domains still use not-wired stubs. S3, the
-  upload-intent cache, the reminder canceller and the system-card poster in
-  `followup` are still stubs.
+- **Stage 1 (local real stack, `npm run stack`):** the auth, patient, followup, dose,
+  hospital, chat, notification, milestone and admin domains run on real
+  Postgres (RLS, `postopcare_app`) and Redis. Uploads use the local filesystem
+  with an EICAR check, realtime uses SSE, and `npm run test:e2e` (Playwright)
+  covers onboarding, submit + upload, review/prescribe, response, chat and
+  notifications. Still stubbed (Stage 2): SMS/WhatsApp/email delivery,
+  Google/X OAuth, Secrets Manager, S3, DynamoDB, ClamAV, the API Gateway
+  WebSocket and the SQS channel queues. The fixed dev OTP (424242) works only
+  with `LOCAL_DEV_OTP=1` outside production.
+- **Human sign-off still required for Stage 1** (auth/RLS/grants): V25 (doctor
+  update guard relaxed), V26 (admin-only header fields), V27 (audit table
+  grants), V28 (SECURITY DEFINER admin functions), the 403 error mapping change,
+  real-stack session resolution from Redis, the local OTP switch, and the
+  care-team read that reuses the V29 definer function.
 - The audit writer (DynamoDB) and secrets provider are still stubs; the
   integration test substitutes an in-memory audit sink.
 - In a deployed Lambda the real adapters activate only when `DATABASE_URL` /

@@ -10,7 +10,8 @@
     "apps/*",
     "apps/api/layers/common/nodejs",
     "infra",
-    "db"
+    "db",
+    "e2e"
   ],
   "scripts": {
     "lint": "eslint .",
@@ -30,6 +31,7 @@
     "db:app-login": "docker exec -i postopcare-postgres psql -U postopcare_master -d postopcare -v ON_ERROR_STOP=1 < db/local/app-login.sql",
     "db:info": "docker-compose run --rm flyway info",
     "db:down": "docker-compose down -v",
+    "test:e2e": "npm run e2e --workspace @postopcare/e2e",
     "test:integration": "npm run test:integration --workspace @postopcare/api",
     "prepare": "husky || true"
   },
