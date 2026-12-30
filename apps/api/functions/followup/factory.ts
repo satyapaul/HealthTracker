@@ -17,6 +17,9 @@ import type { ReminderCanceller } from './ports/reminders';
 import type { SystemCardPoster } from './ports/system-card';
 import { createPool } from '@postopcare/common';
 import { makePgFollowupDbPort, makePgHospitalLookup } from './adapters/pg';
+import { makeFsS3 } from './adapters/fs-storage';
+import { makeRedisUploadIntents } from './adapters/redis-upload-intents';
+import { createRedisClient } from '../auth/adapters/redis';
 import { makePgReminderCanceller } from './adapters/pg-reminders';
 import { makePgFollowupSystemCardPoster } from './adapters/pg-system-card';
 import { consoleLogger } from './logger';
@@ -132,10 +135,18 @@ export function buildDeps(env: NodeJS.ProcessEnv = process.env): FollowupDeps {
   return {
     db: pool ? makePgFollowupDbPort(pool) : notWiredDb(),
     hospital: new DbHospitalPort(pool ? makePgHospitalLookup(pool) : notWiredHospitalLookup()),
-    s3: notWiredS3(),
+    // Local filesystem storage when STORAGE_DIR is set (Stage 1); S3 is Stage 2.
+    s3: env.STORAGE_DIR
+      ? makeFsS3({
+          storageDir: env.STORAGE_DIR,
+          publicBaseUrl: env.PUBLIC_BASE_URL ?? `http://localhost:${env.PORT ?? '8080'}`,
+        })
+      : notWiredS3(),
     reminders: pool ? makePgReminderCanceller(pool) : noopReminderCanceller(),
     systemCards: pool ? makePgFollowupSystemCardPoster(pool) : noopSystemCardPoster(),
-    uploadIntents: notWiredUploadIntents(),
+    uploadIntents: env.REDIS_URL
+      ? makeRedisUploadIntents(createRedisClient(env.REDIS_URL))
+      : notWiredUploadIntents(),
     clock: { now: () => new Date() },
     ids: { uuid: () => randomUUID() },
     logger: consoleLogger,

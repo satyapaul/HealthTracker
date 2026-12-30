@@ -8,6 +8,13 @@
  */
 import type { VirusScanConfig, VirusScanDeps } from './deps';
 import type { ScannerPort, S3ScanPort, ScannerDbPort, NotifierPort } from './ports';
+import { createPool } from '@postopcare/common';
+import {
+  makeLocalNotifier,
+  makeLocalS3Scan,
+  makeLocalScanner,
+  makePgScannerDb,
+} from './adapters/local';
 import { consoleLogger } from './logger';
 
 function notWiredScanner(): ScannerPort {
@@ -62,6 +69,22 @@ export function buildDeps(env: NodeJS.ProcessEnv = process.env): VirusScanDeps {
     labReportsBucket: env.LAB_REPORTS_BUCKET ?? '',
     chatMediaBucket: env.CHAT_MEDIA_BUCKET ?? '',
   };
+  // Local real stack: filesystem scanner + quarantine and a privileged scanner
+  // DB connection (the app role cannot UPDATE attachments since V16).
+  if (env.STORAGE_DIR) {
+    const scannerUrl = env.SCANNER_DATABASE_URL ?? env.PG_ADMIN_URL;
+    const quarantineDir = env.QUARANTINE_DIR ?? `${env.STORAGE_DIR.replace(/\/+$/, '')}-quarantine`;
+    return {
+      scanner: makeLocalScanner(env.STORAGE_DIR),
+      s3: makeLocalS3Scan(env.STORAGE_DIR, quarantineDir),
+      db: scannerUrl
+        ? makePgScannerDb(createPool({ connectionString: scannerUrl, max: 2 }))
+        : notWiredDb(),
+      notifier: makeLocalNotifier(),
+      logger: consoleLogger,
+      config,
+    };
+  }
   return {
     scanner: notWiredScanner(),
     s3: notWiredS3(),

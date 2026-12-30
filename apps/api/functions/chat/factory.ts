@@ -65,11 +65,15 @@ function localQueue(): ChatEventQueue {
     },
   };
 }
-export function buildDeps(env: NodeJS.ProcessEnv = process.env): ChatDeps {
+export function buildDeps(
+  env: NodeJS.ProcessEnv = process.env,
+  overrides: { connections?: ConnectionPush } = {}
+): ChatDeps {
   const pool = env.DATABASE_URL ? createPool({ connectionString: env.DATABASE_URL }) : null;
   return {
     db: pool ? makePgChatDbPort(pool) : notWiredDb(),
-    connections: notWiredConnections(),
+    // The real-stack server injects its SSE hub here; Lambda keeps the stub.
+    connections: overrides.connections ?? notWiredConnections(),
     queue: pool ? localQueue() : notWiredQueue(),
     ids: { uuid: () => randomUUID() },
     clock: { now: () => new Date() },

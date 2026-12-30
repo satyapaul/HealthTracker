@@ -1,0 +1,76 @@
+# Local real stack
+
+`npm run stack` runs the API and the SPA against a **real PostgreSQL 16 (RLS) and
+Redis**, with no AWS. It is separate from the in-memory demo (`npm run demo`,
+`apps/api/harness`), which keeps running on fakes.
+
+## Prerequisites
+
+- PostgreSQL 16 and Redis reachable locally (defaults: `localhost:5432`, `localhost:6379`).
+- Flyway migrations applied up to the latest `V*` in `db/sql/`, and the
+  `postopcare_app` role given a login (`db/local/app-login.sql`).
+  Example (plain `docker run`; set `NET` to the Docker network of your Postgres
+  container and use its container name in the URL):
+
+  ```sh
+  docker run --rm --network "$NET" \
+    -v "$PWD/db/sql:/flyway/sql:ro" -v "$PWD/db/flyway.conf:/flyway/conf/flyway.conf:ro" \
+    -e FLYWAY_URL=jdbc:postgresql://<postgres-container>:5432/postopcare \
+    -e FLYWAY_USER=postopcare_master -e FLYWAY_PASSWORD=local-dev-only \
+    flyway/flyway:10 -configFiles=/flyway/conf/flyway.conf migrate
+  ```
+
+## Run
+
+```sh
+npm run stack            # build api + web, seed, serve on PORT (default 8080)
+PORT=8098 npm run stack
+```
+
+Environment (defaults shown; override as needed):
+
+| Variable       | Default                                                                 | Purpose                                                                                                                          |
+| -------------- | ----------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `DATABASE_URL` | `postgres://postopcare_app:local-dev-only@localhost:5432/postopcare`    | App connection. Must be the non-privileged `postopcare_app` role; the server refuses to start otherwise.                         |
+| `PG_ADMIN_URL` | `postgres://postopcare_master:local-dev-only@localhost:5432/postopcare` | Superuser. Used only by the seed and by the local virus-scan status writes (the app role cannot UPDATE `attachments` since V16). |
+| `REDIS_URL`    | `redis://localhost:6379`                                                | Sessions, OTP, rate limits, upload intents.                                                                                      |
+| `STORAGE_DIR`  | `.local-storage`                                                        | Uploaded files. Quarantined files go to `<STORAGE_DIR>-quarantine`.                                                              |
+| `PORT`         | `8080`                                                                  | HTTP port.                                                                                                                       |
+| `CORS_ORIGINS` | `http://localhost:5173`                                                 | Allowed cross-origin callers (Vite dev). No wildcard.                                                                            |
+
+## Seeded accounts
+
+`seed` is idempotent (safe to run on every start). Login is by SMS OTP; with
+`LOCAL_DEV_OTP=1` (set by `npm run stack`, ignored when `NODE_ENV=production`) the
+code is always **424242** and no SMS is sent.
+
+| Role    | Phone           | Notes                                                                                           |
+| ------- | --------------- | ----------------------------------------------------------------------------------------------- |
+| Admin   | `+919999900101` |                                                                                                 |
+| Doctor  | `+919999900102` | Primary doctor of the seeded patient; affiliated to both seeded hospitals (General is primary). |
+| Patient | `+919999900103` | Chart `LOCAL-0001`, assigned to the seeded doctor.                                              |
+
+Seeded hospitals: `LOCALGEN` (Local General Hospital), `LOCALSPC` (Local Specialty
+Centre), plus the system Virtual Hospital from V8.
+
+## How it works locally
+
+- **Auth**: the real auth handler issues `session:{token}` in Redis; the server
+  resolves the principal only from that entry. There is no `dev:` token path.
+- **Uploads**: presign returns `PUT <base>/local-storage/<key>`. The PUT is
+  accepted only for a key with a pending upload intent (Redis, TTL) and a
+  matching Content-Type, max 20 MB. After confirm, a local scanner flags the
+  EICAR test string and moves the file to the quarantine directory; other files
+  become `clean`.
+- **Realtime**: `GET /events` is a Server-Sent-Events stream (`Authorization`
+  header, or `?token=` for `EventSource`). Chat pushes frames with ids only, no
+  message text. Chat writes: `POST /chat/threads/{id}/messages`, `POST /chat/threads/{id}/read`.
+- **Notifications**: submitting a row and a doctor review create in-app
+  notifications (`GET /notifications`, `PATCH /notifications/{id}/read`).
+- **Milestone evaluator** runs in-process every 60 s.
+
+## Still stubbed (Stage 2)
+
+SMS/WhatsApp/email delivery, Google/X OAuth, Secrets Manager, S3 (replaced by the
+filesystem), ClamAV (replaced by the EICAR check), DynamoDB, API Gateway WebSocket
+(replaced by SSE), and the SQS channel queues.

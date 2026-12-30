@@ -9,6 +9,9 @@ cdk.out/
 # CDK context cache (contains account-specific AZ/lookup data)
 cdk.context.json
 
+# Local real-stack object storage (+ quarantine)
+.local-storage/
+.local-storage-quarantine/
 # Test / coverage
 coverage/
 

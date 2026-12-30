@@ -23,6 +23,8 @@
     "demo:build": "npm run build --workspace @postopcare/api && VITE_API_BASE_URL= VITE_DEMO_MODE=true npm run build --workspace @postopcare/web",
     "demo:serve": "WEB_DIST=apps/web/dist PORT=${PORT:-8080} node apps/api/dist/harness/server.js",
     "demo": "npm run demo:build && npm run demo:serve",
+    "stack:build": "npm run build --workspace @postopcare/api && VITE_API_BASE_URL= npm run build --workspace @postopcare/web",
+    "stack": "npm run stack:build && PG_ADMIN_URL=${PG_ADMIN_URL:-postgres://postopcare_master:local-dev-only@localhost:5432/postopcare} node apps/api/dist/realstack/seed.js && DATABASE_URL=${DATABASE_URL:-postgres://postopcare_app:local-dev-only@localhost:5432/postopcare} PG_ADMIN_URL=${PG_ADMIN_URL:-postgres://postopcare_master:local-dev-only@localhost:5432/postopcare} REDIS_URL=${REDIS_URL:-redis://localhost:6379} LOCAL_DEV_OTP=1 STORAGE_DIR=.local-storage WEB_DIST=apps/web/dist node apps/api/dist/realstack/server.js",
     "db:up": "docker-compose up -d postgres redis",
     "db:migrate": "docker-compose run --rm flyway migrate && npm run db:app-login",
     "db:app-login": "docker exec -i postopcare-postgres psql -U postopcare_master -d postopcare -v ON_ERROR_STOP=1 < db/local/app-login.sql",

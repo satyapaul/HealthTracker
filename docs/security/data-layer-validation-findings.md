@@ -721,6 +721,25 @@ Decisions made on the user's behalf as defaults; none is accepted until a human 
 - Local limits: only the in-app channel exists locally (SMS, WhatsApp, email and the
   evaluator's SMS/WhatsApp enqueue are no-ops until Stage 2).
 
+### Stage 1 real-stack server (FEAT-003), human sign-off required
+
+- **Session resolution.** `apps/api/realstack/server.ts` resolves the principal only from
+  the real `session:{token}` Redis entry. There is no `dev:` token path. `GET /events`
+  (SSE) also accepts `?token=` because `EventSource` cannot set headers; the token then
+  appears in the request URL, so this is local only.
+- **Startup guard.** The server refuses to start without `DATABASE_URL` and `REDIS_URL`,
+  or if `assertNotPrivileged` fails for the app connection.
+- **Local upload PUT.** `PUT /local-storage/<key>` has no bearer auth (like a presigned S3
+  URL). It is accepted only for a key with a pending Redis upload intent, a matching
+  Content-Type, and at most 20 MB; keys are contained to `STORAGE_DIR` (traversal rejected).
+- **Scanner DB writes use a privileged connection.** The app role cannot UPDATE
+  `attachments` (V16), so the local scanner updates `scan_status` through `PG_ADMIN_URL` /
+  `SCANNER_DATABASE_URL`. This stands in for the scoped scanner service role and is used
+  only inside the real-stack server's scan step. Scan runs after confirm, not before.
+- **CORS.** No wildcard; only origins in `CORS_ORIGINS` (default `http://localhost:5173`).
+- **Chat writes** (`POST /chat/threads/{id}/messages`, `.../read`) reuse the existing
+  services and RLS; SSE frames carry ids and flags only.
+
 ## Resolved (fifth pass, gap 1): patient INSERT of follow_up_rows (V23)
 
 **Requires human sign-off (authorization/RLS).** Decision made on the user's behalf.

@@ -37,6 +37,7 @@ export interface ApiGatewayEvent {
   path?: string;
   rawPath?: string;
   pathParameters?: Record<string, string | undefined> | null;
+  body?: string | null;
   requestContext?: {
     http?: { method?: string; path?: string };
     authorizer?: { lambda?: Record<string, unknown>; [key: string]: unknown };
@@ -63,6 +64,18 @@ function normalizePath(path: string): string {
   return clean === '' ? '/' : clean;
 }
 
+function parseBody(raw: string | null | undefined): Record<string, unknown> {
+  if (!raw) throw new AppError('VALIDATION_ERROR', 'Request body is required');
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+  } catch {
+    /* fall through */
+  }
+  throw new AppError('VALIDATION_ERROR', 'Request body must be a JSON object');
+}
 async function routeHttp(deps: ChatDeps, event: ApiGatewayEvent): Promise<HttpResponse> {
   const principal = extractPrincipal(event);
   if (!principal) {
@@ -83,6 +96,34 @@ async function routeHttp(deps: ChatDeps, event: ApiGatewayEvent): Promise<HttpRe
     if (messagesMatch && method === 'GET') {
       const messages = await listMessages(deps, principal, decodeURIComponent(messagesMatch[1]));
       return respondOk({ messages });
+    }
+    // Writes (Stage 1 real stack): POST /chat/threads/{id}/messages and
+    // POST /chat/threads/{id}/read. Same services the WebSocket actions use.
+    const sendMatch = /^\/chat\/threads\/([^/]+)\/messages$/.exec(path);
+    if (sendMatch && method === 'POST') {
+      const body = parseBody(event.body);
+      const result = await sendMessage(deps, principal, {
+        threadId: decodeURIComponent(sendMatch[1]),
+        body: asString(body.body),
+        urgencyFlag: asString(body.urgencyFlag),
+        linkedFollowUpRowId: asString(body.linkedFollowUpRowId),
+      });
+      return respondOk(result, 201);
+    }
+    const readMatch = /^\/chat\/threads\/([^/]+)\/read$/.exec(path);
+    if (readMatch && method === 'POST') {
+      const body = parseBody(event.body);
+      const ids = body.messageIds;
+      if (!Array.isArray(ids) || ids.length === 0 || !ids.every((i) => typeof i === 'string')) {
+        throw new AppError('VALIDATION_ERROR', "Field 'messageIds' must be a non-empty array", {
+          field: 'messageIds',
+        });
+      }
+      const result = await markRead(deps, principal, {
+        threadId: decodeURIComponent(readMatch[1]),
+        messageIds: ids as string[],
+      });
+      return respondOk(result);
     }
     throw new AppError('NOT_FOUND', 'Unknown route');
   } catch (err) {
