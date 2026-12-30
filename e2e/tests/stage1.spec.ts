@@ -14,6 +14,7 @@ const ADMIN_PHONE = '9999900101';
 const DOCTOR_PHONE = '9999900102';
 const suffix = String(Date.now()).slice(-8);
 const patientPhone = `98${suffix}`; // 10 digits, entered after the +91 prefix
+const patientName = `E2E Patient ${suffix}`;
 const maxId = `E2E-${Date.now()}`;
 const today = new Date().toISOString().slice(0, 10);
 const replyNote = `E2E reply ${suffix}`;
@@ -51,7 +52,7 @@ async function sessionToken(page: Page): Promise<string> {
 test('admin onboards a patient', async ({ page }) => {
   await login(page, ADMIN_PHONE);
   await page.goto('/#/admin/onboard');
-  await page.getByLabel('Full name').fill('E2E Patient');
+  await page.getByLabel('Full name').fill(patientName);
   await page.getByLabel('Age (years)').fill('45');
   await page.getByLabel('Hospital record number').fill(maxId);
   await page.getByLabel('Date of operation').fill('2024-01-15');
@@ -155,11 +156,7 @@ test('patient and doctor exchange chat messages', async ({ browser }) => {
 
   await login(doctor, DOCTOR_PHONE);
   await doctor.goto('/#/doctor/chat');
-  await doctor
-    .getByRole('button')
-    .filter({ hasText: /E2E Patient|Patient/ })
-    .first()
-    .click();
+  await doctor.getByLabel('Patient').selectOption({ label: patientName });
   await expect(doctor.getByLabel('Messages')).toContainText(toDoctor);
   await doctor.getByLabel('Message', { exact: true }).fill(toPatient);
   await doctor.getByRole('button', { name: 'Send' }).click();
