@@ -133,6 +133,45 @@ export interface LinkPatientUserInput {
   displayName: string;
   phoneNumber: string;
 }
+// ── Self-onboarding review queue (V32 definer functions) ──────────────────────
+export type ReviewQueueStatus = 'pending_review' | 'rejected';
+export type ReviewDecision = 'approve' | 'reject';
+
+export interface ReviewQueueItem {
+  userId: string;
+  role: UserRole;
+  status: string;
+  displayName: string;
+  phoneNumber: string | null;
+  createdAt: string;
+  /** Latest status-history reason (e.g. 'signup', or the rejection reason). */
+  lastReason: string | null;
+  patient: {
+    id: string;
+    name: string;
+    maxId: string;
+    ageYears: number | null;
+    sex: string | null;
+    dateOfOperation: string | null;
+    diagnosis: string | null;
+    histopathology: string | null;
+    anastomosisType: string | null;
+    procedureHospitalId: string | null;
+  } | null;
+  doctor: { hospitalId: string; hospitalName: string; roleAtHospital: string | null } | null;
+  possibleDuplicate: boolean;
+}
+
+/** Raised by the adapter for admin_review_user's P0002 / 55000 SQLSTATEs. */
+export class ReviewStateError extends Error {
+  readonly kind: 'not_found' | 'not_pending';
+  constructor(kind: 'not_found' | 'not_pending') {
+    super(`Review target ${kind}`);
+    this.name = 'ReviewStateError';
+    this.kind = kind;
+  }
+}
+
 /** Transaction-scoped admin repository. */
 export interface AdminRepository {
   setSessionContext(ctx: SessionContext): Promise<void>;
@@ -165,6 +204,10 @@ export interface AdminRepository {
   linkPatientUser(input: LinkPatientUserInput): Promise<UserAccountRecord>;
   /** Assign a doctor to a patient (doctor_patient_assignments). */
   assignDoctor(doctorId: string, patientId: string): Promise<void>;
+  // ── Self-onboarding review ─────────────────────────────────────────────────
+  listReviewQueue(status: ReviewQueueStatus): Promise<ReviewQueueItem[]>;
+  /** Approve or reject a pending user; returns the new status. */
+  reviewUser(userId: string, decision: ReviewDecision, reason: string | null): Promise<string>;
 }
 
 /** DB port entrypoint: run work inside a single transaction. */

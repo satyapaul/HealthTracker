@@ -19,6 +19,7 @@ import {
   type Pool,
   type PoolClient,
 } from '@postopcare/common';
+import { ReviewStateError } from '../ports/db';
 import type {
   AdminRepository,
   AffiliationRecord,
@@ -35,6 +36,9 @@ import type {
   NewAffiliationInput,
   NewDoctorUserInput,
   NewHospitalInput,
+  ReviewDecision,
+  ReviewQueueItem,
+  ReviewQueueStatus,
   SessionContext,
   UserAccountRecord,
   UserRole,
@@ -161,6 +165,75 @@ function toUser(r: UserRow): UserAccountRecord {
     linkedPatientId: r.linked_patient_id,
   };
 }
+interface QueueRow {
+  user_id: string;
+  role: UserRole;
+  status: string;
+  display_name: string;
+  phone_number: string | null;
+  created_at: Date;
+  last_reason: string | null;
+  patient_id: string | null;
+  patient_name: string | null;
+  patient_max_id: string | null;
+  patient_age_years: string | null;
+  patient_sex: string | null;
+  patient_date_of_operation: Date | string | null;
+  patient_diagnosis: string | null;
+  patient_histopathology: string | null;
+  patient_anastomosis_type: string | null;
+  patient_procedure_hospital_id: string | null;
+  hospital_id: string | null;
+  hospital_name: string | null;
+  role_at_hospital: string | null;
+  possible_duplicate: boolean;
+}
+
+/** DATE columns come back as local-midnight Dates; format without a tz shift. */
+function dateOnly(value: Date | string | null): string | null {
+  if (value === null) return null;
+  if (typeof value === 'string') return value.slice(0, 10);
+  const mm = String(value.getMonth() + 1).padStart(2, '0');
+  const dd = String(value.getDate()).padStart(2, '0');
+  return `${value.getFullYear()}-${mm}-${dd}`;
+}
+
+function toQueueItem(r: QueueRow): ReviewQueueItem {
+  return {
+    userId: r.user_id,
+    role: r.role,
+    status: r.status,
+    displayName: r.display_name,
+    phoneNumber: r.phone_number,
+    createdAt: r.created_at.toISOString(),
+    lastReason: r.last_reason,
+    patient:
+      r.role === 'patient' && r.patient_id
+        ? {
+            id: r.patient_id,
+            name: r.patient_name ?? '',
+            maxId: r.patient_max_id ?? '',
+            ageYears: r.patient_age_years === null ? null : Number(r.patient_age_years),
+            sex: r.patient_sex,
+            dateOfOperation: dateOnly(r.patient_date_of_operation),
+            diagnosis: r.patient_diagnosis,
+            histopathology: r.patient_histopathology,
+            anastomosisType: r.patient_anastomosis_type,
+            procedureHospitalId: r.patient_procedure_hospital_id,
+          }
+        : null,
+    doctor:
+      r.role === 'doctor' && r.hospital_id
+        ? {
+            hospitalId: r.hospital_id,
+            hospitalName: r.hospital_name ?? '',
+            roleAtHospital: r.role_at_hospital,
+          }
+        : null,
+    possibleDuplicate: r.possible_duplicate,
+  };
+}
+
 class PgAdminRepository implements AdminRepository {
   constructor(private readonly client: PoolClient) {}
   async setSessionContext(ctx: SessionContext): Promise<void> {
@@ -402,6 +475,34 @@ class PgAdminRepository implements AdminRepository {
     );
     return toUser(rows[0]);
   }
+  async listReviewQueue(status: ReviewQueueStatus): Promise<ReviewQueueItem[]> {
+    const { rows } = await guarded(() =>
+      this.client.query<QueueRow>('SELECT * FROM admin_list_review_queue($1::user_status)', [
+        status,
+      ])
+    );
+    return rows.map(toQueueItem);
+  }
+
+  async reviewUser(
+    userId: string,
+    decision: ReviewDecision,
+    reason: string | null
+  ): Promise<string> {
+    try {
+      const { rows } = await this.client.query<{ s: string }>(
+        'SELECT admin_review_user($1, $2, $3) AS s',
+        [userId, decision, reason]
+      );
+      return rows[0].s;
+    } catch (err) {
+      const code = (err as { code?: unknown } | null)?.code;
+      if (code === 'P0002') throw new ReviewStateError('not_found');
+      if (code === '55000') throw new ReviewStateError('not_pending');
+      throw classifyPgError(err) ?? classifyPgPermissionError(err) ?? err;
+    }
+  }
+
   async assignDoctor(doctorId: string, patientId: string): Promise<void> {
     await guarded(() =>
       this.client.query('SELECT admin_assign_doctor($1, $2)', [doctorId, patientId])

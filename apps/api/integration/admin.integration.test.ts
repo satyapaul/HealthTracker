@@ -9,6 +9,9 @@ import { randomInt, randomUUID } from 'node:crypto';
 import { Redis } from 'ioredis';
 import { assertNotPrivileged, type Pool } from '@postopcare/common';
 import { handlerWithDeps as adminHandler } from '../functions/admin';
+import { handlerWithDeps as onboardingHandler } from '../functions/onboarding';
+import { makePgOnboardingDbPort } from '../functions/onboarding/adapters/pg';
+import { DEFAULT_CONFIG as ONBOARDING_CONFIG } from '../functions/onboarding/factory';
 import { makePgAdminDbPort } from '../functions/admin/adapters/pg';
 import { handlerWithDeps as authHandler } from '../functions/auth';
 import { buildConfig, LOCAL_DEV_OTP_CODE } from '../functions/auth/factory';
@@ -25,6 +28,7 @@ let redis: Redis;
 let w: World;
 let adminApi: ReturnType<typeof adminHandler>;
 let authApi: ReturnType<typeof authHandler>;
+let onboardingApi: ReturnType<typeof onboardingHandler>;
 const logger = { info: () => {}, warn: () => {}, error: () => {} };
 const as = () => principals(w);
 const phone = () => `+9188${String(randomInt(0, 100_000_000)).padStart(8, '0')}`;
@@ -75,7 +79,14 @@ beforeAll(async () => {
     clock: systemClock,
     ids: { ...cryptoIds, otpCode: () => LOCAL_DEV_OTP_CODE },
     logger,
-    config: buildConfig({}),
+    // The global sign-up cap lives in a shared Redis counter; raise it for the run.
+    config: buildConfig({ SIGNUP_MAX_PER_HOUR: '1000' }),
+  });
+  onboardingApi = onboardingHandler({
+    db: makePgOnboardingDbPort(app),
+    counter: makeIoRedisPort(redis),
+    logger,
+    config: { ...ONBOARDING_CONFIG },
   });
 });
 afterAll(async () => {
@@ -211,6 +222,213 @@ describe('admin onboarding endpoints', () => {
     await admin.query('DELETE FROM hospitals WHERE id = $1', [hospitalId]);
   });
 });
+describe('self-onboarding review queue', () => {
+  const patientPhoneA = phone();
+  const patientPhoneB = phone();
+  const doctorPhoneNew = phone();
+  const phones = [patientPhoneA, patientPhoneB, doctorPhoneNew];
+  const signedUp: string[] = [];
+  let hospitalId = '';
+
+  async function signUp(p: string, signupRole?: string) {
+    const send = await authApi({
+      httpMethod: 'POST',
+      path: '/auth/otp/send',
+      headers: {},
+      body: JSON.stringify({ phone_number: p }),
+    });
+    const challengeId = JSON.parse(send.body).data.challengeId as string;
+    const verify = await authApi({
+      httpMethod: 'POST',
+      path: '/auth/otp/verify',
+      headers: {},
+      body: JSON.stringify({ challengeId, otp: LOCAL_DEV_OTP_CODE, signupRole }),
+    });
+    expect(verify.statusCode).toBe(200);
+    const data = JSON.parse(verify.body).data;
+    tokens.push(data.sessionToken);
+    signedUp.push(data.user.id);
+    createdUsers.push(data.user.id);
+    return data as { user: { id: string; role: string; status: string } };
+  }
+
+  beforeAll(async () => {
+    const h = await callHandler(adminApi, 'POST', '/admin/hospitals', as().admin(), {
+      hospitalCode: `RQ${randomInt(0, 1e6)}`,
+      hospitalName: 'IT Review Hospital',
+      hospitalType: 'general',
+      addressLine1: 'x',
+      city: 'y',
+      country: 'IN',
+    });
+    hospitalId = (h.json.data.hospitalId ?? h.json.data.id) as string;
+  });
+
+  afterAll(async () => {
+    const { rows: linked } = await admin.query<{ linked_patient_id: string | null }>(
+      'SELECT linked_patient_id FROM users WHERE id = ANY($1)',
+      [signedUp]
+    );
+    await admin.query('DELETE FROM hospital_doctor_affiliations WHERE doctor_id = ANY($1)', [
+      signedUp,
+    ]);
+    await admin.query('DELETE FROM audit_auth_events WHERE user_id = ANY($1)', [signedUp]);
+    await admin.query('DELETE FROM otp_challenges WHERE phone_number = ANY($1)', [phones]);
+    await admin.query('DELETE FROM users WHERE id = ANY($1)', [signedUp]);
+    await admin.query('DELETE FROM patients WHERE id = ANY($1)', [
+      linked.map((r) => r.linked_patient_id).filter((id) => id !== null),
+    ]);
+    await admin.query('DELETE FROM hospitals WHERE id = $1', [hospitalId]);
+    for (const p of phones) await redis.del(`otp_rate:${p}`);
+  });
+
+  it('lists self-signed-up patients and doctors, approves them, and records the history', async () => {
+    const patientSignup = await signUp(patientPhoneA);
+    const doctorSignup = await signUp(doctorPhoneNew, 'doctor');
+    expect(patientSignup.user).toMatchObject({ role: 'patient', status: 'pending_review' });
+    expect(doctorSignup.user).toMatchObject({ role: 'doctor', status: 'pending_review' });
+    const patientId = patientSignup.user.id;
+    const doctorId = doctorSignup.user.id;
+
+    // A doctor cannot be approved before submitting a profile.
+    const early = await callHandler(
+      adminApi,
+      'POST',
+      `/admin/onboarding/${doctorId}/approve`,
+      as().admin()
+    );
+    expect(early.status).toBe(409);
+
+    const profile = await callHandler(
+      onboardingApi,
+      'PUT',
+      '/onboarding/doctor-profile',
+      { userId: doctorId, role: 'doctor' },
+      { displayName: 'IT Review Doctor', hospitalId, roleAtHospital: 'Surgeon' }
+    );
+    expect(profile.status).toBe(200);
+
+    const queue = await callHandler(adminApi, 'GET', '/admin/onboarding/queue', as().admin());
+    expect(queue.status).toBe(200);
+    const items = queue.json.data.items as {
+      userId: string;
+      role: string;
+      patient: { maxId: string } | null;
+      doctor: { hospitalId: string } | null;
+    }[];
+    const p = items.find((i) => i.userId === patientId);
+    const d = items.find((i) => i.userId === doctorId);
+    expect(p?.patient?.maxId).toMatch(/^PENDING-/);
+    expect(d?.doctor?.hospitalId).toBe(hospitalId);
+
+    for (const principal of [as().doctor1(), as().patientA()]) {
+      expect(
+        (await callHandler(adminApi, 'GET', '/admin/onboarding/queue', principal)).status
+      ).toBe(403);
+      expect(
+        (await callHandler(adminApi, 'POST', `/admin/onboarding/${patientId}/approve`, principal))
+          .status
+      ).toBe(403);
+    }
+
+    for (const id of [patientId, doctorId]) {
+      const ok = await callHandler(
+        adminApi,
+        'POST',
+        `/admin/onboarding/${id}/approve`,
+        as().admin()
+      );
+      expect(ok.status).toBe(200);
+      expect(ok.json.data.status).toBe('active');
+    }
+    const again = await callHandler(
+      adminApi,
+      'POST',
+      `/admin/onboarding/${patientId}/approve`,
+      as().admin()
+    );
+    expect(again.status).toBe(409);
+
+    const { rows: aff } = await admin.query<{ status: string }>(
+      'SELECT status FROM hospital_doctor_affiliations WHERE doctor_id = $1',
+      [doctorId]
+    );
+    expect(aff.map((r) => r.status)).toEqual(['active']);
+    const { rows: hist } = await admin.query<{ to_status: string; reason: string }>(
+      'SELECT to_status, reason FROM user_status_history WHERE user_id = $1 ORDER BY created_at, id',
+      [patientId]
+    );
+    expect(hist.map((r) => r.to_status)).toEqual(['pending_review', 'active']);
+  });
+
+  it('rejects with a required reason that is stored in the history, then lists it as rejected', async () => {
+    const { user } = await signUp(patientPhoneB);
+    const blank = await callHandler(
+      adminApi,
+      'POST',
+      `/admin/onboarding/${user.id}/reject`,
+      as().admin(),
+      { reason: '   ' }
+    );
+    expect(blank.status).toBe(400);
+    expect(blank.json.error.code).toBe('VALIDATION_ERROR');
+    const missing = await callHandler(
+      adminApi,
+      'POST',
+      `/admin/onboarding/${user.id}/reject`,
+      as().admin(),
+      {}
+    );
+    expect(missing.status).toBe(400);
+
+    const rej = await callHandler(
+      adminApi,
+      'POST',
+      `/admin/onboarding/${user.id}/reject`,
+      as().admin(),
+      { reason: ' MAX ID could not be verified ' }
+    );
+    expect(rej.status).toBe(200);
+    expect(rej.json.data.status).toBe('rejected');
+    const { rows } = await admin.query<{
+      to_status: string;
+      reason: string;
+      actor_user_id: string;
+    }>(
+      `SELECT to_status, reason, actor_user_id FROM user_status_history
+        WHERE user_id = $1 AND to_status = 'rejected'`,
+      [user.id]
+    );
+    expect(rows).toEqual([
+      {
+        to_status: 'rejected',
+        reason: 'MAX ID could not be verified',
+        actor_user_id: w.adminUser,
+      },
+    ]);
+
+    const list = await callHandler(
+      adminApi,
+      'GET',
+      '/admin/onboarding/queue',
+      as().admin(),
+      undefined,
+      {
+        status: 'rejected',
+      }
+    );
+    expect(list.json.data.items.map((i: { userId: string }) => i.userId)).toContain(user.id);
+    const second = await callHandler(
+      adminApi,
+      'POST',
+      `/admin/onboarding/${user.id}/reject`,
+      as().admin(),
+      { reason: 'again' }
+    );
+    expect(second.status).toBe(409);
+  });
+});
+
 describe('auth audit writer', () => {
   it('records OTP events in audit_auth_events with a hashed subject and no phone or code', async () => {
     const events = await rows<{ event_type: string; subject_ref: string | null; detail: unknown }>(

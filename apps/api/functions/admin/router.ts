@@ -19,6 +19,7 @@ import {
   handleLinkPatientUser,
   handleListDoctors,
 } from './handlers/onboarding';
+import { handleApproveUser, handleListReviewQueue, handleRejectUser } from './handlers/review';
 type RouteHandler = (deps: AdminDeps, req: AdminRequest) => Promise<HttpResponse>;
 
 function normalizePath(path: string): string {
@@ -55,6 +56,19 @@ function resolve(
   if (assignMatch) {
     const patientId = decodeURIComponent(assignMatch[1]);
     if (m === 'POST') return { handler: handleAssignDoctor, pathParams: { patientId } };
+    return null;
+  }
+  if (p === '/admin/onboarding/queue') {
+    if (m === 'GET') return { handler: handleListReviewQueue, pathParams: {} };
+    return null;
+  }
+  const reviewMatch = /^\/admin\/onboarding\/([^/]+)\/(approve|reject)$/.exec(p);
+  if (reviewMatch) {
+    const userId = decodeURIComponent(reviewMatch[1]);
+    if (m === 'POST') {
+      const handler = reviewMatch[2] === 'approve' ? handleApproveUser : handleRejectUser;
+      return { handler, pathParams: { userId } };
+    }
     return null;
   }
   // /admin/hospitals/{id}/affiliations

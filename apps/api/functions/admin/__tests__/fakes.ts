@@ -4,8 +4,10 @@
  * per-doctor, user roles) and keeps a follow_up_rows snapshot so a test can
  * prove deactivation does not mutate historical engagement rows (DoD).
  */
+import { DbConstraintError } from '@postopcare/common';
 import type { AdminDeps, AdminConfig, Clock, IdGenerator } from '../deps';
 import type { Logger } from '../logger';
+import { ReviewStateError } from '../ports/db';
 import type {
   AdminRepository,
   AffiliationRecord,
@@ -20,6 +22,9 @@ import type {
   DoctorAccountRecord,
   LinkPatientUserInput,
   NewDoctorUserInput,
+  ReviewDecision,
+  ReviewQueueItem,
+  ReviewQueueStatus,
   SessionContext,
   UserAccountRecord,
   UserRole,
@@ -248,6 +253,28 @@ export class FakeDb implements DbPort, AdminRepository {
   }
   async assignDoctor(doctorId: string, patientId: string): Promise<void> {
     this.assignments.push({ doctorId, patientId });
+  }
+
+  /** Self-onboarding review state (model of V32 admin_* functions). */
+  public queue = new Map<string, ReviewQueueItem>();
+  public reviews: { userId: string; decision: string; reason: string | null }[] = [];
+  async listReviewQueue(status: ReviewQueueStatus): Promise<ReviewQueueItem[]> {
+    return [...this.queue.values()].filter((i) => i.status === status);
+  }
+  async reviewUser(
+    userId: string,
+    decision: ReviewDecision,
+    reason: string | null
+  ): Promise<string> {
+    const item = this.queue.get(userId);
+    if (!item) throw new ReviewStateError('not_found');
+    if (item.status !== 'pending_review') throw new ReviewStateError('not_pending');
+    if (item.role === 'doctor' && decision === 'approve' && !item.doctor) {
+      throw new DbConstraintError('invalid_input', null);
+    }
+    item.status = decision === 'approve' ? 'active' : 'rejected';
+    this.reviews.push({ userId, decision, reason });
+    return item.status;
   }
 }
 

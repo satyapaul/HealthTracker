@@ -36,6 +36,8 @@ function notWiredDb(): DbPort {
         getPatientName: async () => fail(),
         linkPatientUser: async () => fail(),
         assignDoctor: async () => fail(),
+        listReviewQueue: async () => fail(),
+        reviewUser: async () => fail(),
       };
       return fn(repo);
     },
