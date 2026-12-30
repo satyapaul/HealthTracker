@@ -14,7 +14,13 @@
  * code those will invoke.
  */
 import type { ChatDeps } from './deps';
-import { AppError, respondError, respondOk, type HttpResponse } from './envelope';
+import {
+  AppError,
+  mapAccountStatusError,
+  respondError,
+  respondOk,
+  type HttpResponse,
+} from './envelope';
 import { buildDeps } from './factory';
 import {
   sendMessage,
@@ -126,7 +132,8 @@ async function routeHttp(deps: ChatDeps, event: ApiGatewayEvent): Promise<HttpRe
       return respondOk(result);
     }
     throw new AppError('NOT_FOUND', 'Unknown route');
-  } catch (err) {
+  } catch (thrown) {
+    const err = mapAccountStatusError(thrown);
     if (err instanceof AppError) {
       deps.logger.warn('chat.http.error', { code: err.code });
     } else {

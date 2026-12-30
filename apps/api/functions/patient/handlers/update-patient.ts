@@ -29,6 +29,7 @@ export async function handleUpdatePatient(
 
   const cmd: UpdatePatientCommand = {
     name: optionalString(body, 'name'),
+    maxId: optionalString(body, 'maxId'),
     ageYears: optionalNumber(body, 'ageYears'),
     sex: optionalString(body, 'sex'),
     photoUrl: optionalString(body, 'photoUrl'),

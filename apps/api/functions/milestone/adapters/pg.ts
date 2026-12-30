@@ -8,6 +8,7 @@
  *   passes the literal 'system', mapped here to the seeded system admin UUID.
  */
 import {
+  assertAccountActive,
   assertNotPrivileged,
   classifyPgError,
   classifyPgPermissionError,
@@ -88,8 +89,11 @@ function toMilestone(r: MilestoneRow): MilestoneRecord {
 }
 class PgMilestoneRepository implements MilestoneRepository {
   constructor(private readonly client: PoolClient) {}
-  setSessionContext(ctx: SessionContext): Promise<void> {
-    return applyContext(this.client, ctx);
+  async setSessionContext(ctx: SessionContext): Promise<void> {
+    await applyContext(this.client, ctx);
+    // API-layer account gate (beside the V31 RLS gates); the system context used
+    // by the evaluator goes through PgEvaluatorRepository instead.
+    if (ctx.userId !== 'system') await assertAccountActive(this.client);
   }
   async isDoctorAssignedToPatient(doctorId: string, patientId: string): Promise<boolean> {
     if (!isUuid(doctorId) || !isUuid(patientId)) return false;

@@ -3,7 +3,7 @@
  */
 import type { MilestoneDeps } from './deps';
 import type { MilestoneRequest } from './http';
-import { AppError, respondError, type HttpResponse } from './envelope';
+import { AppError, mapAccountStatusError, respondError, type HttpResponse } from './envelope';
 import { handleCreateMilestone } from './handlers/create-milestone';
 import { handleListMilestones } from './handlers/list-milestones';
 
@@ -32,7 +32,8 @@ export async function route(deps: MilestoneDeps, req: MilestoneRequest): Promise
       throw new AppError('NOT_FOUND', 'Unknown route');
     }
     return await match.handler(deps, req);
-  } catch (err) {
+  } catch (thrown) {
+    const err = mapAccountStatusError(thrown);
     if (err instanceof AppError) {
       deps.logger.warn('milestone.request.error', { route: routeKey, code: err.code });
     } else {

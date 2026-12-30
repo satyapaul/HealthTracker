@@ -86,6 +86,7 @@ export interface NewPatientInput {
  */
 export interface PatientUpdateInput {
   name?: string;
+  maxId?: string;
   ageYears?: number | null;
   sex?: 'M' | 'F' | 'O' | null;
   photoUrl?: string | null;
@@ -109,7 +110,10 @@ export interface PatientUpdateInput {
  */
 export interface PatientRepository {
   setSessionContext(ctx: SessionContext): Promise<void>;
-
+  /** The session user's own account status (app_session_user_status), or null. */
+  getAccountStatus(): Promise<string | null>;
+  /** Throws AccountStatusError (@postopcare/common) unless the account is active. */
+  assertAccountActive(): Promise<void>;
   /** Create a chart. Returns the persisted record. Throws on max_id conflict. */
   createPatient(input: NewPatientInput): Promise<PatientRecord>;
 

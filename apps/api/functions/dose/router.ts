@@ -5,7 +5,7 @@
  */
 import type { DoseDeps } from './deps';
 import type { DoseRequest } from './http';
-import { AppError, respondError, type HttpResponse } from './envelope';
+import { AppError, mapAccountStatusError, respondError, type HttpResponse } from './envelope';
 import { handleSubmitReview } from './handlers/submit-review';
 import { handleGetDoseChanges } from './handlers/get-dose-changes';
 import { handleAmendPrescription } from './handlers/amend-prescription';
@@ -58,7 +58,8 @@ export async function route(deps: DoseDeps, req: DoseRequest): Promise<HttpRespo
     }
     const reqWithParams: DoseRequest = { ...req, pathParams: match.pathParams };
     return await match.handler(deps, reqWithParams);
-  } catch (err) {
+  } catch (thrown) {
+    const err = mapAccountStatusError(thrown);
     if (err instanceof AppError) {
       deps.logger.warn('dose.request.error', { route: routeKey, code: err.code });
     } else {

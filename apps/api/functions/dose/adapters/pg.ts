@@ -13,6 +13,7 @@
  *   {@link DbConstraintError} (PHI-free) so the service can map them to 4xx.
  */
 import {
+  assertAccountActive,
   assertNotPrivileged,
   classifyPgError,
   classifyPgPermissionError,
@@ -122,6 +123,8 @@ class PgDoseRepository implements DoseRepository {
       role: ctx.role,
       patientId: ctx.patientId ?? null,
     });
+    // API-layer account gate (beside the V31 RLS gates).
+    await assertAccountActive(this.client);
   }
   /**
    * FOR UPDATE serializes two concurrent reviews of one row: the second waits,

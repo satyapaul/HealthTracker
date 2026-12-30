@@ -14,7 +14,9 @@
  *   service can map them to 4xx.
  */
 import {
+  assertAccountActive,
   assertNotPrivileged,
+  getAccountStatus,
   classifyPgError,
   classifyPgPermissionError,
   setRlsContext,
@@ -125,6 +127,7 @@ function toPatient(r: PatientRow): PatientRecord {
 /** Constant field -> column map for updates (never built from caller input). */
 const UPDATE_COLUMNS: ReadonlyArray<[keyof PatientUpdateInput, string]> = [
   ['name', 'name'],
+  ['maxId', 'max_id'],
   ['ageYears', 'age_years'],
   ['sex', 'sex'],
   ['photoUrl', 'photo_url'],
@@ -160,6 +163,14 @@ class PgPatientRepository implements PatientRepository {
       role: ctx.role,
       patientId: ctx.patientId ?? null,
     });
+  }
+
+  async getAccountStatus(): Promise<string | null> {
+    return getAccountStatus(this.client);
+  }
+
+  async assertAccountActive(): Promise<void> {
+    await assertAccountActive(this.client);
   }
 
   async createPatient(input: NewPatientInput): Promise<PatientRecord> {

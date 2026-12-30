@@ -13,6 +13,7 @@
  *   {@link DbConstraintError} (PHI-free) so services can map them to 4xx.
  */
 import {
+  assertAccountActive,
   assertNotPrivileged,
   classifyPgError,
   classifyPgPermissionError,
@@ -158,6 +159,9 @@ class PgFollowupRepository implements FollowupRepository, AttachmentRepository {
       role: ctx.role,
       patientId: ctx.patientId ?? null,
     });
+    // API-layer account gate (beside the V31 RLS gates): pending/rejected users
+    // get a clear 403 instead of silently empty results.
+    await assertAccountActive(this.client);
   }
 
   async createRow(input: NewFollowupRowInput): Promise<FollowupRowRecord> {

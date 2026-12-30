@@ -12,7 +12,7 @@
  * No PHI is logged or placed in error messages. All reads/writes run inside a
  * transaction with the RLS session context set first.
  */
-import { DbConstraintError, DbPermissionError } from '@postopcare/common';
+import { AccountStatusError, DbConstraintError, DbPermissionError } from '@postopcare/common';
 import { AppError } from '../envelope';
 import type { PatientDeps } from '../deps';
 import type { Principal } from '../http';
@@ -39,6 +39,11 @@ const DEFAULT_REMINDER_PREFS: ReminderPreferences = {
  * transaction rolled back) to a 4xx. Anything else is re-thrown unchanged (5xx).
  */
 function mapConstraintError(err: unknown): never {
+  if (err instanceof AccountStatusError) {
+    throw new AppError('FORBIDDEN', 'Your account is not active yet', {
+      accountStatus: err.accountStatus,
+    });
+  }
   if (err instanceof DbPermissionError) {
     throw new AppError('FORBIDDEN', 'You are not permitted to make this change');
   }
@@ -262,10 +267,13 @@ export async function listDoctorDashboard(
   }
 
   const ctx = sessionContextFor(principal);
-  const rows = await deps.db.transaction(async (repo) => {
-    await repo.setSessionContext(ctx);
-    return repo.listDoctorDashboard(hospitalId);
-  });
+  const rows = await deps.db
+    .transaction(async (repo) => {
+      await repo.setSessionContext(ctx);
+      await repo.assertAccountActive();
+      return repo.listDoctorDashboard(hospitalId);
+    })
+    .catch(mapConstraintError);
 
   deps.logger.info('patient.dashboard.list', {
     userId: principal.userId,
@@ -281,13 +289,14 @@ export async function listDoctorDashboard(
 }
 
 /**
- * Chart fields only an admin may change (DB-layer guards: V18 trigger for the
- * hospital/doctor columns, V26 trigger for the clinical identity fields;
- * max_id is admin-only at the DB but is not updatable through this API).
+ * Chart fields only an admin may change once the patient's account is active
+ * (DB-layer guards: V18 trigger for the hospital/doctor columns, V26 trigger for
+ * the clinical identity fields and max_id).
  */
 const ADMIN_ONLY_FIELDS = [
   'procedureHospitalId',
   'primaryDoctorId',
+  'maxId',
   'name',
   'ageYears',
   'sex',
@@ -296,10 +305,27 @@ const ADMIN_ONLY_FIELDS = [
   'histopathology',
   'anastomosisType',
 ] as const;
+/**
+ * While a patient's own account is pending_review or rejected (self sign-up),
+ * the patient fills in their own header and MAX ID. They lock on approval
+ * (V31 trigger relaxation). primaryDoctorId is never patient-editable.
+ */
+const PENDING_EDITABLE_FIELDS: ReadonlySet<string> = new Set([
+  'procedureHospitalId',
+  'maxId',
+  'name',
+  'ageYears',
+  'sex',
+  'dateOfOperation',
+  'diagnosis',
+  'histopathology',
+  'anastomosisType',
+]);
 
 /** Mutable fields accepted on update (handler pre-validates types). */
 export interface UpdatePatientCommand {
   name?: string;
+  maxId?: string;
   ageYears?: number;
   sex?: string;
   photoUrl?: string;
@@ -335,6 +361,7 @@ export async function updatePatient(
 
   const update: PatientUpdateInput = {};
   if (cmd.name !== undefined) update.name = assertRequired(cmd.name, 'name');
+  if (cmd.maxId !== undefined) update.maxId = assertRequired(cmd.maxId, 'maxId');
   if (cmd.ageYears !== undefined) update.ageYears = cmd.ageYears;
   if (cmd.sex !== undefined) update.sex = assertSex(cmd.sex);
   if (cmd.photoUrl !== undefined) update.photoUrl = cmd.photoUrl;
@@ -371,8 +398,13 @@ export async function updatePatient(
         // change) but never change it. The DB triggers (V18, V26) are the backstop.
         const current = await repo.findPatientById(id);
         if (!current) return null;
+        // A self-signed-up patient (not a caregiver) may edit their own header
+        // until an admin approves the account.
+        const status = principal.role === 'patient' ? await repo.getAccountStatus() : null;
+        const selfEditing = status === 'pending_review' || status === 'rejected';
         for (const key of ADMIN_ONLY_FIELDS) {
           if (update[key] === undefined) continue;
+          if (selfEditing && PENDING_EDITABLE_FIELDS.has(key)) continue;
           if (update[key] !== current[key]) {
             throw new AppError('FORBIDDEN', `Only an admin may change '${key}'`, { field: key });
           }
@@ -412,6 +444,7 @@ export async function getCareTeam(
   const team = await deps.db
     .transaction(async (repo) => {
       await repo.setSessionContext(ctx);
+      await repo.assertAccountActive();
       const chart = await repo.findPatientById(patientId);
       if (!chart) return null;
       return repo.listCareTeam(patientId);

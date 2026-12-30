@@ -2,6 +2,7 @@
  * Standard API response envelope + typed errors (conventions.md, LLD §3 / §9.2).
  * Mirrors the other domains' envelope — the project's single response contract.
  */
+import { AccountStatusError } from '@postopcare/common';
 
 export interface ApiSuccess<T> {
   success: true;
@@ -71,6 +72,20 @@ const JSON_HEADERS = { 'Content-Type': 'application/json' };
 
 export function respondOk<T>(data: T, statusCode = 200): HttpResponse {
   return { statusCode, headers: JSON_HEADERS, body: JSON.stringify(ok(data)) };
+}
+
+/**
+ * An inactive account (pending_review, rejected, disabled...) is refused at the
+ * API layer too: AccountStatusError from the adapter's assertAccountActive
+ * becomes FORBIDDEN carrying only the opaque status.
+ */
+export function mapAccountStatusError(err: unknown): unknown {
+  if (err instanceof AccountStatusError) {
+    return new AppError('FORBIDDEN', 'Your account is not active yet', {
+      accountStatus: err.accountStatus,
+    });
+  }
+  return err;
 }
 
 export function respondError(err: unknown): HttpResponse {

@@ -3,7 +3,7 @@
  * RLS visibility rules the V4 policies enforce in PostgreSQL, so unit tests can
  * assert cross-patient access is denied without a database.
  */
-import { DbPermissionError } from '@postopcare/common';
+import { AccountStatusError, DbConstraintError, DbPermissionError } from '@postopcare/common';
 import type { PatientDeps } from '../deps';
 import type { Clock } from '../ports/clock';
 import type { IdGenerator } from '../ports/ids';
@@ -53,6 +53,8 @@ const DEFAULT_PREFS: ReminderPreferences = {
 export class FakeDb implements DbPort, PatientRepository {
   public rows = new Map<string, PatientRecord>();
   public contexts: SessionContext[] = [];
+  /** The session user's account status (V31 gate); tests flip it. */
+  public accountStatus = 'active';
   private ctx: SessionContext | null = null;
 
   // WP 3.4 dashboard support: doctor assignments + follow-up engagements.
@@ -88,6 +90,14 @@ export class FakeDb implements DbPort, PatientRepository {
   async setSessionContext(ctx: SessionContext): Promise<void> {
     this.ctx = ctx;
     this.contexts.push(ctx);
+  }
+
+  async getAccountStatus(): Promise<string | null> {
+    return this.accountStatus;
+  }
+
+  async assertAccountActive(): Promise<void> {
+    if (this.accountStatus !== 'active') throw new AccountStatusError(this.accountStatus);
   }
 
   /** Mirror RLS: can the current context see this row? */
@@ -148,12 +158,36 @@ export class FakeDb implements DbPort, PatientRepository {
     if (!row || !this.canSee(row)) return null;
     // Mirror the V18 trigger: a CHANGE to primary_doctor_id / procedure_hospital_id
     // is rejected (SQLSTATE 42501) unless the session role is admin.
+    // V31 relaxation: a patient may change the header fields and the procedure
+    // hospital (not primary_doctor_id) while pending_review or rejected.
+    const relaxed =
+      this.ctx?.role === 'patient' && ['pending_review', 'rejected'].includes(this.accountStatus);
     if (this.ctx?.role !== 'admin') {
-      for (const key of ['primaryDoctorId', 'procedureHospitalId'] as const) {
+      const guarded = relaxed
+        ? (['primaryDoctorId'] as const)
+        : ([
+            'primaryDoctorId',
+            'procedureHospitalId',
+            'maxId',
+            'name',
+            'ageYears',
+            'sex',
+            'dateOfOperation',
+            'diagnosis',
+            'histopathology',
+            'anastomosisType',
+          ] as const);
+      for (const key of guarded) {
         if (input[key] !== undefined && input[key] !== row[key]) {
           throw new DbPermissionError('patients_admin_only_columns');
         }
       }
+    }
+    if (
+      input.maxId !== undefined &&
+      [...this.rows.values()].some((r) => r.id !== id && r.maxId === input.maxId)
+    ) {
+      throw new DbConstraintError('unique', 'patients_max_id_key');
     }
     const updated: PatientRecord = {
       ...row,

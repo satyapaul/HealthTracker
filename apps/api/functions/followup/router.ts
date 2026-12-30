@@ -6,7 +6,7 @@
  */
 import type { FollowupDeps } from './deps';
 import type { FollowupRequest } from './http';
-import { AppError, respondError, type HttpResponse } from './envelope';
+import { AppError, mapAccountStatusError, respondError, type HttpResponse } from './envelope';
 import { handleCreateRow } from './handlers/create-row';
 import { handleUpdateRow } from './handlers/update-row';
 import { handleSubmitRow } from './handlers/submit-row';
@@ -100,7 +100,8 @@ export async function route(deps: FollowupDeps, req: FollowupRequest): Promise<H
     }
     const reqWithParams: FollowupRequest = { ...req, pathParams: match.pathParams };
     return await match.handler(deps, reqWithParams);
-  } catch (err) {
+  } catch (thrown) {
+    const err = mapAccountStatusError(thrown);
     if (err instanceof AppError) {
       deps.logger.warn('followup.request.error', { route: routeKey, code: err.code });
     } else {

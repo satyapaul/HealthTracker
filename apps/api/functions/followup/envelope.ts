@@ -4,6 +4,7 @@
  *   success: { success: true,  data: {...}, error: null }
  *   error:   { success: false, data: null,  error: { code, message, details? } }
  */
+import { AccountStatusError } from '@postopcare/common';
 
 export interface ApiSuccess<T> {
   success: true;
@@ -81,6 +82,20 @@ export function respondOk<T>(data: T, statusCode = 200): HttpResponse {
 }
 
 /** Serialize an AppError (or unknown error) to an HTTP error envelope. */
+/**
+ * An inactive account (pending_review, rejected, disabled...) is refused at the
+ * API layer too: AccountStatusError from the adapter's assertAccountActive
+ * becomes FORBIDDEN carrying only the opaque status.
+ */
+export function mapAccountStatusError(err: unknown): unknown {
+  if (err instanceof AccountStatusError) {
+    return new AppError('FORBIDDEN', 'Your account is not active yet', {
+      accountStatus: err.accountStatus,
+    });
+  }
+  return err;
+}
+
 export function respondError(err: unknown): HttpResponse {
   if (err instanceof AppError) {
     return {

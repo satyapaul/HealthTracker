@@ -10,6 +10,7 @@
  *   (the service passes the literal 'system', which is not a UUID).
  */
 import {
+  assertAccountActive,
   assertNotPrivileged,
   classifyPgError,
   classifyPgPermissionError,
@@ -100,6 +101,9 @@ class PgChatRepository implements ChatRepository {
       role: ctx.role,
       patientId: ctx.patientId ?? null,
     });
+    // API-layer account gate (beside the V31 RLS gates). The trusted system
+    // context posts system cards on behalf of the platform and is not a person.
+    if (ctx.userId !== 'system') await assertAccountActive(this.client);
   }
   async findThreadById(threadId: string): Promise<ThreadRecord | null> {
     if (!isUuid(threadId)) return null;
