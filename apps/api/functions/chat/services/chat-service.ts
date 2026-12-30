@@ -226,7 +226,9 @@ export interface PostSystemCardResult {
  *
  * Called by the followup/dose (and later care-team/transfers) domains via the
  * SystemCardPoster port — never on a user's behalf, so it is not gated by the
- * user insert policies (see V12 cm_system_insert).
+ * user insert policies. The real adapter's insertSystemCard MUST call the
+ * SECURITY DEFINER function chat_post_system_card() (V24) under this admin
+ * context; the direct INSERT policy cm_system_insert was dropped.
  */
 export async function postSystemCard(
   deps: ChatDeps,

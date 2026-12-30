@@ -239,11 +239,19 @@ describe('scan_status cannot be forged by an app-role session', () => {
     }
   });
   it('a patient can still INSERT a lab-report attachment as pending', async () => {
+    // V24: uploads need a draft parent row.
+    const draftRow = randomUUID();
+    await admin.query(
+      `INSERT INTO follow_up_rows
+         (id, patient_id, pp_date, status, lab_values, engagement_hospital_id, engagement_hospital_name)
+       VALUES ($1,$2,'2026-06-02','draft','{}',$3,'Virtual')`,
+      [draftRow, id.patientA, VIRTUAL_HOSPITAL_ID]
+    );
     const res = await withRlsTransaction(app, as.patientA(), (c) =>
       c.query(
         `INSERT INTO attachments (follow_up_row_id, object_key, original_filename, mime_type, scan_status, uploaded_by)
          VALUES ($1,$2,'x.pdf','application/pdf','pending',$3)`,
-        [id.row, `k/${randomUUID()}`, id.userA]
+        [draftRow, `k/${randomUUID()}`, id.userA]
       )
     );
     expect(res.rowCount).toBe(1);

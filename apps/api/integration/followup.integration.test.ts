@@ -1014,11 +1014,10 @@ describe('V23: patient/caregiver may INSERT only a clean draft follow-up row', (
   });
 });
 /**
- * AUDIT (fifth pass) — CHARACTERIZATION, not a fix. Each test pins the CURRENT
- * behavior of an INSERT path other than follow_up_rows. Tests that assert a gap
- * ("allowed today") are listed as open points in
- * docs/security/data-layer-validation-findings.md; if a later migration closes a
- * gap, flip the expectation. All statements are rolled back.
+ * AUDIT (fifth pass, fixed in V24 / sixth pass). Each test pins the INSERT
+ * behavior of a path other than follow_up_rows: forgeries are rejected with
+ * 42501 and legitimate inserts still work. Statements issued through rawAs are
+ * rolled back; fixtures are seeded with the superuser pool.
  */
 describe('audit: other INSERT paths reachable from a patient/caregiver session', () => {
   const asPatientA = (sql: string, params: unknown[] = []) =>
@@ -1031,26 +1030,63 @@ describe('audit: other INSERT paths reachable from a patient/caregiver session',
       [threadB, id.patientB]
     );
   });
-  it("GAP: a patient can inject a system card into ANOTHER patient's thread (cm_system_insert has no role/thread check)", async () => {
-    const r = await asPatientA(
-      `INSERT INTO chat_messages (thread_id, sender_user_id, sender_role, body)
-       VALUES ($1, NULL, 'system', 'forged card')`,
-      [threadB]
-    );
-    expect(r.rowCount).toBe(1);
+  const asDoctor1 = (sql: string, params: unknown[] = []) =>
+    rawAs('doctor', id.doctor1, '', sql, params);
+  const asAdmin = (sql: string, params: unknown[] = []) =>
+    rawAs('admin', id.adminUser, '', sql, params);
+  const forgedCard = `INSERT INTO chat_messages (thread_id, sender_user_id, sender_role, body)
+       VALUES ($1, NULL, 'system', 'forged card')`;
+  it('denied: a direct system-card INSERT is rejected for patient, doctor and admin (cm_system_insert dropped, V24)', async () => {
+    expect((await asPatientA(forgedCard, [threadB])).code).toBe('42501');
+    expect((await asDoctor1(forgedCard, [threadB])).code).toBe('42501');
+    expect((await asAdmin(forgedCard, [threadB])).code).toBe('42501');
   });
-  it('GAP: a patient can post as sender_role doctor in their own thread (cm_patient_insert does not pin sender_role)', async () => {
+  it('system cards: chat_post_system_card() works for an admin (trusted) session only', async () => {
+    const call = `SELECT chat_post_system_card($1, 'card text', NULL)`;
+    expect((await asPatientA(call, [threadB])).code).toBe('42501');
+    expect((await asDoctor1(call, [threadB])).code).toBe('42501');
+    expect((await asAdmin(call, [threadB])).rowCount).toBe(1);
+    // unknown thread and a linked row of another patient are refused
+    expect((await asAdmin(call, [randomUUID()])).code).toBe('42501');
+    const rowA = await seedRow(id.patientA, '2029-11-01', 'pending');
+    expect((await asAdmin(`SELECT chat_post_system_card($1, 'x', $2)`, [threadB, rowA])).code).toBe(
+      '42501'
+    );
+  });
+  it('chat_messages: a patient cannot post as another sender_role or hold their own message (V24)', async () => {
     const own = randomUUID();
     await admin.query(
       `INSERT INTO chat_threads (id, patient_id, thread_type) VALUES ($1,$2,'patient_care_team')`,
       [own, id.patientA]
     );
-    const r = await asPatientA(
-      `INSERT INTO chat_messages (thread_id, sender_user_id, sender_role, body, urgency_flag, is_released)
-       VALUES ($1, $2, 'doctor', 'x', 'symptom_concern', FALSE)`,
-      [own, id.patientUserA]
-    );
-    expect(r.rowCount).toBe(1);
+    const ins = (role: string, released: boolean, urgency = 'routine_query') =>
+      asPatientA(
+        `INSERT INTO chat_messages (thread_id, sender_user_id, sender_role, body, urgency_flag, is_released)
+         VALUES ($1, $2, $3, 'x', $4, $5)`,
+        [own, id.patientUserA, role, urgency, released]
+      );
+    expect((await ins('doctor', true)).code).toBe('42501');
+    expect((await ins('system', true)).code).toBe('42501');
+    expect((await ins('caregiver', true)).code).toBe('42501'); // role is 'patient'
+    expect((await ins('patient', false)).code).toBe('42501');
+    // legitimate: own role, released; urgency stays patient-chosen
+    expect((await ins('patient', true, 'symptom_concern')).rowCount).toBe(1);
+  });
+  it('chat_messages: a doctor may post only as sender_role doctor (V24)', async () => {
+    const threadA = (
+      await rows<{ id: string }>(admin, `SELECT id FROM chat_threads WHERE patient_id = $1`, [
+        id.patientA,
+      ])
+    )[0].id; // doctor1 is assigned to patient A
+    const ins = (role: string) =>
+      asDoctor1(
+        `INSERT INTO chat_messages (thread_id, sender_user_id, sender_role, body)
+         VALUES ($1, $2, $3, 'x')`,
+        [threadA, id.doctor1, role]
+      );
+    expect((await ins('patient')).code).toBe('42501');
+    expect((await ins('system')).code).toBe('42501');
+    expect((await ins('doctor')).rowCount).toBe(1);
   });
   it("denied: a patient cannot post as another user, or into another patient's thread as themselves", async () => {
     const own = (
@@ -1095,12 +1131,13 @@ describe('audit: other INSERT paths reachable from a patient/caregiver session',
       ).code
     ).toBe('42501');
   });
-  it('GAP: a patient can create a notification for ANY user (notifications_insert is WITH CHECK (true))', async () => {
-    const r = await asPatientA(
-      `INSERT INTO notifications (user_id, event_type, payload) VALUES ($1,'DOCTOR_RESPONDED','{}'::jsonb)`,
-      [id.doctor1]
-    );
-    expect(r.rowCount).toBe(1);
+  it('notifications: a patient cannot notify another user; own and admin inserts still work (V24)', async () => {
+    const ins = (uid: string) =>
+      `INSERT INTO notifications (user_id, event_type, payload) VALUES ('${uid}','DOCTOR_RESPONDED','{}'::jsonb)`;
+    expect((await asPatientA(ins(id.doctor1))).code).toBe('42501');
+    expect((await asPatientA(ins(id.patientUserA))).rowCount).toBe(1);
+    expect((await asDoctor1(ins(id.patientUserA))).code).toBe('42501');
+    expect((await asAdmin(ins(id.doctor1))).rowCount).toBe(1);
   });
   it('denied: a patient cannot insert milestones or reminder_schedules', async () => {
     expect(
@@ -1128,25 +1165,47 @@ describe('audit: other INSERT paths reachable from a patient/caregiver session',
       ).code
     ).toBe('42501');
   });
-  it('attachments: scan_status is forced to pending (V16) but uploaded_by and the target row state are not constrained', async () => {
+  it('attachments: uploaded_by is pinned to the caller and uploads need a draft row (V24; scan_status pending per V16)', async () => {
     const draft = await seedRow(id.patientA, '2029-10-10', 'draft');
-    const insertAtt = (scan: string, uploadedBy: string) =>
+    const insertAtt = (scan: string, uploadedBy: string | null, row = draft) =>
       asPatientA(
         `INSERT INTO attachments (follow_up_row_id, object_key, original_filename, mime_type, scan_status, uploaded_by)
          VALUES ($1,'k/'||gen_random_uuid(),'a.pdf','application/pdf',$2,$3)`,
-        [draft, scan, uploadedBy]
+        [row, scan, uploadedBy]
       );
     expect((await insertAtt('clean', id.patientUserA)).code).toBe('42501');
     expect((await insertAtt('pending', id.patientUserA)).rowCount).toBe(1);
-    // GAP: uploaded_by may name another user.
-    expect((await insertAtt('pending', id.doctor1)).rowCount).toBe(1);
-    // GAP: an attachment may be added to the patient's own already-submitted row.
-    const pending = await seedRow(id.patientA, '2029-10-11', 'pending');
-    const r = await asPatientA(
-      `INSERT INTO attachments (follow_up_row_id, object_key, original_filename, mime_type, uploaded_by)
-       VALUES ($1,'k/'||gen_random_uuid(),'a.pdf','application/pdf',$2)`,
-      [pending, id.patientUserA]
+    expect((await insertAtt('pending', id.doctor1)).code).toBe('42501');
+    expect((await insertAtt('pending', null)).code).toBe('42501');
+    for (const [i, status] of (['pending', 'reviewed'] as const).entries()) {
+      const row = await seedRow(id.patientA, `2029-10-${11 + i}`, status);
+      expect((await insertAtt('pending', id.patientUserA, row)).code).toBe('42501');
+    }
+  });
+  it("chat_attachments: only the parent message's sender may attach (V24)", async () => {
+    const mine = randomUUID();
+    const own = (
+      await rows<{ id: string }>(admin, `SELECT id FROM chat_threads WHERE patient_id = $1`, [
+        id.patientA,
+      ])
+    )[0].id;
+    await admin.query(
+      `INSERT INTO chat_messages (id, thread_id, sender_user_id, sender_role, body)
+       VALUES ($1,$2,$3,'patient','m'), ($4,$2,$5,'doctor','d')`,
+      [mine, own, id.patientUserA, randomUUID(), id.doctor1]
     );
-    expect(r.rowCount).toBe(1);
+    const doctorMsg = (
+      await rows<{ id: string }>(
+        admin,
+        `SELECT id FROM chat_messages WHERE thread_id = $1 AND sender_user_id = $2 LIMIT 1`,
+        [own, id.doctor1]
+      )
+    )[0].id;
+    const att = (mid: string) =>
+      `INSERT INTO chat_attachments (message_id, object_key, mime_type) VALUES ('${mid}','c/'||gen_random_uuid(),'image/png')`;
+    expect((await asPatientA(att(doctorMsg))).code).toBe('42501'); // someone else's message
+    expect((await asPatientA(att(mine))).rowCount).toBe(1);
+    expect((await asDoctor1(att(mine))).code).toBe('42501');
+    expect((await asDoctor1(att(doctorMsg))).rowCount).toBe(1);
   });
 });

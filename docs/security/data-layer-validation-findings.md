@@ -676,32 +676,32 @@ the file was restored byte-identical.
 - Mutation check: policy reverted to the V5 form: 20 integration tests fail;
   fake guard made a no-op: 10 unit tests fail. Both restored.
 
-### Audit of other INSERT paths (fifth pass; recorded, NOT fixed)
+### Audit of other INSERT paths (fifth pass; recorded here, RESOLVED in the sixth pass below)
 
 Verified by real tests (characterization in `followup.integration.test.ts`, "audit")
 and by reading policies/grants. New open points, each needing a decision and sign-off:
 
-1. **`chat_messages` system-card injection (cm_system_insert, V12).** The policy has
+1. **RESOLVED (V24).** **`chat_messages` system-card injection (cm_system_insert, V12).** The policy has
    no role or thread check, so any session, including a patient, can insert
    `sender_role='system'`, `sender_user_id NULL` into ANY thread (tested: a patient
    injected a card into another patient's thread). Recommended fix: restrict
    `cm_system_insert` to a trusted path (a SECURITY DEFINER `chat_post_system_card()`
    function, or a dedicated DB role), and drop the direct INSERT policy.
-2. **`chat_messages` sender_role / flags (cm_patient_insert, V11).** Not pinned: a
+2. **RESOLVED (V24).** **`chat_messages` sender_role / flags (cm_patient_insert, V11).** Not pinned: a
    patient can post as `sender_role='doctor'`, and can set `urgency_flag` and
    `is_released=FALSE` (tested). Recommended: WITH CHECK `sender_role` equals the
    session role and `is_released = TRUE` (urgency is patient-chosen by design).
    `cm_doctor_insert` has the same sender_role gap for doctors (read, not tested).
-3. **`notifications_insert` WITH CHECK (true) (V9).** Any session can create a
+3. **RESOLVED (V24).** **`notifications_insert` WITH CHECK (true) (V9).** Any session can create a
    notification for any user (tested: a patient notified a doctor). Recommended:
    route inserts through a trusted dispatcher role/function; at least restrict to
    `user_id = app_current_user_id()` or admin/system.
-4. **`attachments` (att_patient_insert, V7).** `scan_status` is forced to `pending`
+4. **RESOLVED (V24).** **`attachments` (att_patient_insert, V7).** `scan_status` is forced to `pending`
    (V16, tested), but `uploaded_by` is not pinned to the caller and attachments may
    be added to the patient's own already submitted or reviewed row (tested).
    Recommended: require `uploaded_by = app_current_user_id()` and parent row
    `status = 'draft'` if post-submit uploads are not intended.
-5. **`chat_attachments` (catt_insert, V11).** WITH CHECK is only
+5. **RESOLVED (V24).** **`chat_attachments` (catt_insert, V11).** WITH CHECK is only
    `message_id IN (SELECT id FROM chat_messages)`, with no ownership or role check,
    so any session that can see a message could attach to it (read from the policy,
    not tested). Recommended: require the parent message's `sender_user_id` to be the
@@ -712,6 +712,37 @@ and by reading policies/grants. New open points, each needing a decision and sig
   `ct_*` insert policy other than `ct_patient_insert`, which pins `thread_type` and
   `patient_id`); `milestones` and `reminder_schedules` (INSERT only for assigned
   doctors/admin; a patient is denied with 42501).
+
+## Resolved (sixth pass): INSERT-forgery gaps (V24)
+
+**Needs human sign-off (RLS, SECURITY DEFINER).** The user approved fixing all five with
+the recommended fixes. Migration `V24__insert_forgery_guards.sql` (V7/V9/V11/V12 untouched).
+All violations raise SQLSTATE 42501 (-> DbPermissionError -> 403 where an API path exists).
+
+1. **System cards.** `cm_system_insert` dropped. Cards go through the SECURITY DEFINER
+   `chat_post_system_card(thread, body, linked_row)`, which requires an `admin`
+   session (the context `postSystemCard` already uses), an existing thread, and a
+   linked row of the same patient. Direct system INSERTs fail for patient, doctor and admin.
+   The chat Lambda's real `insertSystemCard` adapter is still a stub; it must call this function.
+2. **Sender role.** `cm_patient_insert`: `sender_role` = session role and `is_released = TRUE`;
+   `cm_doctor_insert`: `sender_role = 'doctor'`. `urgency_flag` stays patient-chosen.
+   Note: a patient session cannot read its own unreleased message (`cm_patient_select`),
+   so the held-for-scan flow for patient messages was already not workable from a
+   patient session. When the real chat adapter is built, it needs a trusted path
+   for held messages (not a patient INSERT with `is_released = FALSE`).
+3. **Notifications.** `notifications_insert`: `user_id = caller` or admin. The dispatcher
+   must run as admin (or a later dedicated definer function) to notify other users.
+4. **Attachments.** `att_patient_insert`: `uploaded_by = caller` and parent row `status = 'draft'`
+   (user decision: no post-submit uploads).
+5. **Chat attachments.** `catt_insert`: parent message `sender_user_id = caller`.
+
+- Tests: the fifth-pass "GAP" characterization tests in `followup.integration.test.ts`
+  now assert rejection (42501) and the legitimate paths (own role, own notification,
+  admin notification, draft upload, own-message attachment, system card via function as admin).
+  `chat-release-scan.integration.test.ts` now uploads to a draft row.
+- Mutation check: each of the five policies reverted in turn (system policy recreated,
+  sender_role/is_released unpinned, doctor sender_role unpinned, `WITH CHECK (true)`,
+  attachments old form, catt old form): each time 1 integration test failed. All restored.
 
 ## Not done / out of scope
 
