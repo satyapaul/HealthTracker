@@ -12,7 +12,7 @@
  * Authorization: patient/caregiver only (they own the row). RLS (V7) is the
  * second gate — a row the caller cannot see yields NOT_FOUND.
  */
-import { DbConstraintError } from '@postopcare/common';
+import { DbConstraintError, DbPermissionError } from '@postopcare/common';
 import { AppError } from '../envelope';
 import type { FollowupDeps } from '../deps';
 import type { Principal } from '../http';
@@ -162,6 +162,9 @@ export async function confirmAttachment(
     })
     .catch((err: unknown) => {
       // PHI-free DB constraint error (raised after rollback) -> 4xx.
+      if (err instanceof DbPermissionError) {
+        throw new AppError('FORBIDDEN', 'You are not permitted to make this change');
+      }
       if (err instanceof DbConstraintError) {
         if (err.kind === 'unique') {
           throw new AppError('CONFLICT', 'This upload has already been registered', {

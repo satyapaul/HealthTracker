@@ -24,6 +24,7 @@ function notWiredDb(): DbPort {
         responseExists: async () => fail(),
         insertDoseChange: async () => fail(),
         markReviewed: async () => fail(),
+        amendPrescription: async () => fail(),
         insertResponse: async () => fail(),
         listDoseChanges: async () => fail(),
         findResponse: async () => fail(),

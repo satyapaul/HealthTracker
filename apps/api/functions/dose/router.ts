@@ -8,6 +8,7 @@ import type { DoseRequest } from './http';
 import { AppError, respondError, type HttpResponse } from './envelope';
 import { handleSubmitReview } from './handlers/submit-review';
 import { handleGetDoseChanges } from './handlers/get-dose-changes';
+import { handleAmendPrescription } from './handlers/amend-prescription';
 import { handleGetResponse } from './handlers/get-response';
 
 type RouteHandler = (deps: DoseDeps, req: DoseRequest) => Promise<HttpResponse>;
@@ -32,6 +33,12 @@ function resolve(
     return null;
   }
 
+  const prescriptionMatch = /^\/followup\/rows\/([^/]+)\/prescription$/.exec(p);
+  if (prescriptionMatch) {
+    const id = decodeURIComponent(prescriptionMatch[1]);
+    if (m === 'PUT') return { handler: handleAmendPrescription, pathParams: { id } };
+    return null;
+  }
   const doseChangesMatch = /^\/followup\/rows\/([^/]+)\/dose-changes$/.exec(p);
   if (doseChangesMatch) {
     const id = decodeURIComponent(doseChangesMatch[1]);

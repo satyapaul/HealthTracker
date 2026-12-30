@@ -353,6 +353,62 @@ describe('PATCH /patients/{id} (update)', () => {
     expect(parse(res.body).error?.code).toBe('FORBIDDEN');
   });
 
+  it.each([
+    ['name', 'Changed Name'],
+    ['ageYears', 99],
+    ['sex', 'F'],
+    ['dateOfOperation', '2020-01-01'],
+    ['diagnosis', 'changed'],
+    ['histopathology', 'changed'],
+    ['anastomosisType', 'changed'],
+  ])(
+    'forbids a patient from changing admin-only field %s (403, nothing written)',
+    async (key, value) => {
+      const b = makeBundle();
+      await route(
+        b.deps,
+        req({ method: 'POST', path: '/patients', principal: admin, body: fullChartBody() })
+      );
+      const before = await route(
+        b.deps,
+        req({ method: 'GET', path: '/patients/patient-uuid-1', principal: admin })
+      );
+      const res = await route(
+        b.deps,
+        req({
+          method: 'PATCH',
+          path: '/patients/patient-uuid-1',
+          principal: patientPrincipal('patient-uuid-1'),
+          body: JSON.stringify({ [key]: value, phoneNumber: '+919111111111' }),
+        })
+      );
+      expect(res.statusCode).toBe(403);
+      expect(parse(res.body).error?.code).toBe('FORBIDDEN');
+      const after = await route(
+        b.deps,
+        req({ method: 'GET', path: '/patients/patient-uuid-1', principal: admin })
+      );
+      expect(after.body).toBe(before.body);
+    }
+  );
+  it('lets an admin change an admin-only header field', async () => {
+    const b = makeBundle();
+    await route(
+      b.deps,
+      req({ method: 'POST', path: '/patients', principal: admin, body: fullChartBody() })
+    );
+    const res = await route(
+      b.deps,
+      req({
+        method: 'PATCH',
+        path: '/patients/patient-uuid-1',
+        principal: admin,
+        body: JSON.stringify({ diagnosis: 'revised diagnosis' }),
+      })
+    );
+    expect(res.statusCode).toBe(200);
+    expect((parse(res.body).data as Record<string, unknown>).diagnosis).toBe('revised diagnosis');
+  });
   it('rejects an empty update (no fields) with VALIDATION_ERROR', async () => {
     const b = makeBundle();
     await route(
@@ -494,10 +550,10 @@ describe('PATCH /patients/{id}: primaryDoctorId / procedureHospitalId are admin-
     const res = await patch(self, {
       primaryDoctorId: 'doc-1',
       procedureHospitalId: HOSP,
-      diagnosis: 'Updated dx',
+      phoneNumber: '+919000000001',
     });
     expect(res.statusCode).toBe(200);
-    expect(b.db.rows.get(id)?.diagnosis).toBe('Updated dx');
+    expect(b.db.rows.get(id)?.phoneNumber).toBe('+919000000001');
     expect(b.db.rows.get(id)?.primaryDoctorId).toBe('doc-1');
   });
   it('re-sending only unchanged admin-only values is a 200 no-op', async () => {

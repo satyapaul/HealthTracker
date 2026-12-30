@@ -279,8 +279,22 @@ export async function listDoctorDashboard(
   }));
 }
 
-/** Chart fields only an admin may change (V18 trigger is the DB-layer guard). */
-const ADMIN_ONLY_FIELDS = ['procedureHospitalId', 'primaryDoctorId'] as const;
+/**
+ * Chart fields only an admin may change (DB-layer guards: V18 trigger for the
+ * hospital/doctor columns, V26 trigger for the clinical identity fields;
+ * max_id is admin-only at the DB but is not updatable through this API).
+ */
+const ADMIN_ONLY_FIELDS = [
+  'procedureHospitalId',
+  'primaryDoctorId',
+  'name',
+  'ageYears',
+  'sex',
+  'dateOfOperation',
+  'diagnosis',
+  'histopathology',
+  'anastomosisType',
+] as const;
 
 /** Mutable fields accepted on update (handler pre-validates types). */
 export interface UpdatePatientCommand {
@@ -336,7 +350,7 @@ export async function updatePatient(
   if (cmd.whatsappNumber !== undefined) update.whatsappNumber = cmd.whatsappNumber;
   if (cmd.reminderPreferences !== undefined) update.reminderPreferences = cmd.reminderPreferences;
   if (cmd.reminderOptOut !== undefined) update.reminderOptOut = cmd.reminderOptOut;
-  // procedureHospitalId / primaryDoctorId are admin-only (V18); handled below.
+  // ADMIN_ONLY_FIELDS (V18, V26) are checked below for non-admins.
   if (cmd.procedureHospitalId !== undefined)
     update.procedureHospitalId = assertRequired(cmd.procedureHospitalId, 'procedureHospitalId');
   if (cmd.defaultFollowupHospitalId !== undefined)
@@ -353,7 +367,7 @@ export async function updatePatient(
       await repo.setSessionContext(ctx);
       if (principal.role !== 'admin') {
         // Admin-only columns: a non-admin may re-send the current value (no
-        // change) but never change it. The DB trigger (V18) is the backstop.
+        // change) but never change it. The DB triggers (V18, V26) are the backstop.
         const current = await repo.findPatientById(id);
         if (!current) return null;
         for (const key of ADMIN_ONLY_FIELDS) {

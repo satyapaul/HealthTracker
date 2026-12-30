@@ -15,6 +15,7 @@
 import {
   assertNotPrivileged,
   classifyPgError,
+  classifyPgPermissionError,
   setRlsContext,
   withTransaction,
   type Pool,
@@ -47,12 +48,15 @@ function privilegeGuard(pool: Pool): () => Promise<void> {
     await check;
   };
 }
-/** Run a write; re-throw client-attributable pg errors as DbConstraintError. */
+/**
+ * Run a write; re-throw client-attributable pg errors as DbConstraintError and
+ * 42501 (guard trigger / RLS WITH CHECK) as DbPermissionError.
+ */
 async function guarded<T>(fn: () => Promise<T>): Promise<T> {
   try {
     return await fn();
   } catch (err) {
-    throw classifyPgError(err) ?? err;
+    throw classifyPgError(err) ?? classifyPgPermissionError(err) ?? err;
   }
 }
 interface ReviewRowRow {
@@ -188,6 +192,20 @@ class PgDoseRepository implements DoseRepository {
     if (res.rowCount !== 1) {
       // Fixed message (no values). Aborts the whole review transaction.
       throw new Error('Follow-up row could not be marked reviewed');
+    }
+  }
+  async amendPrescription(id: string, doctorPrescribedDoses: DoseValues): Promise<void> {
+    const res = await guarded(() =>
+      this.client.query(
+        `UPDATE follow_up_rows
+            SET doctor_prescribed_doses = $2::jsonb
+          WHERE id = $1 AND status = 'reviewed'`,
+        [id, JSON.stringify(doctorPrescribedDoses)]
+      )
+    );
+    if (res.rowCount !== 1) {
+      // Fixed message (no values). Aborts the whole amendment transaction.
+      throw new Error('Prescription could not be amended');
     }
   }
   async insertResponse(input: NewDoctorResponseInput): Promise<DoctorResponseRecord> {

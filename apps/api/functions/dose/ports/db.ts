@@ -102,6 +102,12 @@ export interface DoseRepository {
     reviewedAt: string
   ): Promise<void>;
 
+  /**
+   * Amend a REVIEWED row's doctor_prescribed_doses (V25: the only column a doctor
+   * may change on a reviewed row). The caller must append the matching
+   * dose_changes rows in the same transaction.
+   */
+  amendPrescription(id: string, doctorPrescribedDoses: DoseValues): Promise<void>;
   /** Append the doctor_response (one per row). */
   insertResponse(input: NewDoctorResponseInput): Promise<DoctorResponseRecord>;
 

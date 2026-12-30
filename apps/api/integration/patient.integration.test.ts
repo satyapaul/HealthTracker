@@ -305,18 +305,17 @@ describe('patient isolation (cross-patient access denied)', () => {
 
   it('a patient updates their own chart and it persists', async () => {
     const r = await call('PATCH', `/patients/${id.patientA}`, as.patientA(), {
-      diagnosis: 'Updated dx',
       reminderPreferences: { smsEnabled: true, whatsappEnabled: false, timezone: 'Asia/Kolkata' },
       phoneNumber: '+919000000009',
     });
     expect(r.status).toBe(200);
-    expect(r.json.data.diagnosis).toBe('Updated dx');
-    const [row] = await rows<{ diagnosis: string; reminder_preferences: unknown }>(
+    expect(r.json.data.phoneNumber).toBe('+919000000009');
+    const [row] = await rows<{ phone_number: string; reminder_preferences: unknown }>(
       admin,
-      'SELECT diagnosis, reminder_preferences FROM patients WHERE id = $1',
+      'SELECT phone_number, reminder_preferences FROM patients WHERE id = $1',
       [id.patientA]
     );
-    expect(row.diagnosis).toBe('Updated dx');
+    expect(row.phone_number).toBe('+919000000009');
     expect(row.reminder_preferences).toEqual({
       sms_enabled: true,
       whatsapp_enabled: false,
@@ -467,10 +466,10 @@ describe('V18: primary_doctor_id / procedure_hospital_id are admin-only', () => 
     const before = await snapshot(id.patientA);
     const r = await call('PATCH', `/patients/${id.patientA}`, as.patientA(), {
       primaryDoctorId: before.primary_doctor_id,
-      diagnosis: 'Still fine',
+      phoneNumber: '+919000000010',
     });
     expect(r.status).toBe(200);
-    expect(r.json.data.diagnosis).toBe('Still fine');
+    expect(r.json.data.phoneNumber).toBe('+919000000010');
     expect((await snapshot(id.patientA)).primary_doctor_id).toBe(before.primary_doctor_id);
   });
   it('API: an admin can change both columns', async () => {

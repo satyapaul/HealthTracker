@@ -8,7 +8,7 @@
 import { describe, it, expect } from 'vitest';
 import { route } from '../router';
 import type { DoseRequest, Principal } from '../http';
-import { DbConstraintError } from '@postopcare/common';
+import { DbConstraintError, DbPermissionError } from '@postopcare/common';
 import { makeBundle } from './fakes';
 
 function req(partial: Partial<DoseRequest> & Pick<DoseRequest, 'method' | 'path'>): DoseRequest {
@@ -351,5 +351,98 @@ describe('V20: the review update is the only doctor write the guard allows (fake
       b.db.markReviewed(ROW, { neoral_tac: '3/2' }, 'someone-else', '2026-06-10T10:00:00.000Z')
     ).rejects.toThrow();
     expect(b.db.rows.get(ROW)!.status).toBe('pending');
+  });
+});
+describe('PUT /followup/rows/{id}/prescription (amend a reviewed row)', () => {
+  const PATH = `/followup/rows/${ROW}/prescription`;
+  function seedReviewedRow(b: ReturnType<typeof makeBundle>): void {
+    b.db.seedRow({
+      id: ROW,
+      patientId: 'p1',
+      status: 'reviewed',
+      patientReportedDoses: { neoral_tac: '2/2', pred: '5' },
+      doctorPrescribedDoses: { neoral_tac: '3/2', pred: '5' },
+    });
+    b.db.assign('d1', 'p1');
+  }
+  const amend = (b: ReturnType<typeof makeBundle>, principal: Principal | null, doses: unknown) =>
+    route(
+      b.deps,
+      req({
+        method: 'PUT',
+        path: PATH,
+        principal,
+        body: JSON.stringify({ doctorPrescribedDoses: doses, doseChangeReason: 'lab recheck' }),
+      })
+    );
+  it('appends a dose_changes row per changed field and updates the doses', async () => {
+    const b = makeBundle();
+    seedReviewedRow(b);
+    const res = await amend(b, doctor('d1'), { neoral_tac: '4/3', pred: '5' });
+    expect(res.statusCode).toBe(200);
+    const data = parse(res.body).data as Record<string, unknown>;
+    const changes = data.doseChanges as { fieldName: string; oldValue: string; newValue: string }[];
+    expect(changes).toHaveLength(1);
+    expect(changes[0]).toMatchObject({ fieldName: 'neoral_tac', oldValue: '3/2', newValue: '4/3' });
+    expect(data.doctorPrescribedDoses).toEqual({ neoral_tac: '4/3', pred: '5' });
+    expect(b.db.doseChanges).toHaveLength(1);
+    expect(b.db.doseChanges[0].reason).toBe('lab recheck');
+    expect(b.db.rows.get(ROW)?.status).toBe('reviewed');
+    expect(b.systemCards.cards).toHaveLength(1);
+  });
+  it('keeps unlisted dose keys (partial amendment)', async () => {
+    const b = makeBundle();
+    seedReviewedRow(b);
+    const res = await amend(b, doctor('d1'), { everolimus: '0.5' });
+    expect(res.statusCode).toBe(200);
+    expect(b.db.rows.get(ROW)?.doctorPrescribedDoses).toEqual({
+      neoral_tac: '3/2',
+      pred: '5',
+      everolimus: '0.5',
+    });
+  });
+  it('rejects an amendment that changes nothing with 400', async () => {
+    const b = makeBundle();
+    seedReviewedRow(b);
+    const res = await amend(b, doctor('d1'), { neoral_tac: '3/2' });
+    expect(res.statusCode).toBe(400);
+    expect(parse(res.body).error?.code).toBe('VALIDATION_ERROR');
+    expect(b.db.doseChanges).toHaveLength(0);
+  });
+  it('forbids a patient (403)', async () => {
+    const b = makeBundle();
+    seedReviewedRow(b);
+    const res = await amend(b, patient('p1'), { neoral_tac: '4/3' });
+    expect(res.statusCode).toBe(403);
+    expect(b.db.doseChanges).toHaveLength(0);
+  });
+  it('a pending row cannot be amended (409)', async () => {
+    const b = makeBundle();
+    seedPendingRow(b);
+    const res = await amend(b, doctor('d1'), { neoral_tac: '4/3' });
+    expect(res.statusCode).toBe(409);
+    expect(parse(res.body).error?.code).toBe('CONFLICT');
+  });
+  it('an unassigned doctor gets 404', async () => {
+    const b = makeBundle();
+    seedReviewedRow(b);
+    const res = await amend(b, doctor('d2'), { neoral_tac: '4/3' });
+    expect(res.statusCode).toBe(404);
+  });
+  it('maps a DB permission error (42501) to 403', async () => {
+    const b = makeBundle();
+    seedReviewedRow(b);
+    b.db.amendPrescription = async () => {
+      throw new DbPermissionError('follow_up_rows_doctor_update_guard');
+    };
+    const res = await amend(b, doctor('d1'), { neoral_tac: '4/3' });
+    expect(res.statusCode).toBe(403);
+    expect(parse(res.body).error?.code).toBe('FORBIDDEN');
+  });
+  it('rejects unauthenticated requests (401)', async () => {
+    const b = makeBundle();
+    seedReviewedRow(b);
+    const res = await amend(b, null, { neoral_tac: '4/3' });
+    expect(res.statusCode).toBe(401);
   });
 });

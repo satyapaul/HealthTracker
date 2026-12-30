@@ -658,6 +658,46 @@ the file was restored byte-identical.
   affiliations including role text, and that this depends on V18 keeping
   `primary_doctor_id` admin-only.
 
+### Stage 1 security changes (V25-V28), human sign-off required
+
+Decisions made on the user's behalf as defaults; none is accepted until a human signs off.
+
+- **V25, prescription amendment (relaxes the V20 doctor guard).** On a row that is
+  `reviewed` before and after the UPDATE, a doctor may change `doctor_prescribed_doses`
+  and nothing else (status, `reviewed_at`, `reviewed_by`, labs, hospital columns stay
+  locked; the 16 V20 spoof checks still fail with 42501). The trigger cannot see sibling
+  statements, so the dose service (`PUT /followup/rows/{id}/prescription`) appends the
+  matching `dose_changes` rows in the same transaction; a raw doctor UPDATE of the doses
+  alone is allowed by the trigger and leaves no `dose_changes` row. Please confirm that
+  residual gap is acceptable. Rejected: a `prescription_amendments` table.
+- **V26, admin-only patient header fields (extends V18).** `name`, `max_id`,
+  `age_years`, `sex`, `date_of_operation`, `diagnosis`, `histopathology` and
+  `anastomosis_type` change only in an admin session. The patient keeps `photo_url`,
+  `contact_email`, `phone_number`, `whatsapp_number`, `reminder_preferences`,
+  `reminder_opt_out` and `default_followup_hospital_id`. API: a non-admin change of
+  those fields is 403 before any write (re-sending the same value is a no-op); DB
+  trigger SQLSTATE 42501 is the backstop. Existing tests that edited `diagnosis` as a
+  patient now use `phoneNumber`.
+- **V27, `audit_auth_events`.** Append-only (app role has SELECT and INSERT only; V2
+  default privileges are revoked explicitly), insert allowed in any role context
+  (pre-login events), readable by admin only. No PHI: event type, opaque ids, hashed
+  subject reference.
+- **V28, admin onboarding SECURITY DEFINER functions** (`admin_create_user`,
+  `admin_link_patient_user`, `admin_assign_doctor`). Each refuses unless
+  `app_current_role() = 'admin'` (42501); EXECUTE revoked from PUBLIC, granted to the app
+  role; search_path pinned. Deviations from the plan, for review: `admin_link_patient_user`
+  takes a `display_name` parameter (so the definer does not read `patients`);
+  `admin_create_user` also creates the sms identity when a phone is given (otherwise the
+  doctor could not sign in by OTP); a `dpa_owner_all` policy lets the definer insert
+  into `doctor_patient_assignments` under FORCE RLS. Residual risk: a compromised API
+  holding an admin session context can create admin accounts.
+- **42501 to 403 mapping.** The dose adapter now classifies 42501 as `DbPermissionError`
+  and the dose and attachment services return 403 (was 500). The dose atomicity
+  integration test that expected 500 for a DB-side RLS rejection now expects 403.
+- Process note: V27 was edited once (adding the REVOKE) after being applied to the local
+  dev database moments earlier, followed by `flyway repair` on that database. It had not
+  been applied anywhere else.
+
 ## Resolved (fifth pass, gap 1): patient INSERT of follow_up_rows (V23)
 
 **Requires human sign-off (authorization/RLS).** Decision made on the user's behalf.

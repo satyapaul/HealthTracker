@@ -694,6 +694,24 @@ describe('attachments', () => {
     expect(c.n).toBe('1');
   });
 
+  it('confirm after the row left draft is a 403 (RLS 42501), not a 500', async () => {
+    const rowId = await seedRow(id.patientA, '2026-12-05', 'draft');
+    const key = await presignAndUpload(rowId, as.patientA());
+    // The row is submitted between presign and confirm; V24 allows attaching to drafts only.
+    await admin.query(`UPDATE follow_up_rows SET status = 'pending' WHERE id = $1`, [rowId]);
+    const res = await call('POST', `/followup/rows/${rowId}/attachments/confirm`, as.patientA(), {
+      objectKey: key,
+      filename: 'labs.pdf',
+    });
+    expect(res.status).toBe(403);
+    expect(res.json.error.code).toBe('FORBIDDEN');
+    const [c] = await rows<{ n: string }>(
+      admin,
+      'SELECT count(*)::text AS n FROM attachments WHERE object_key = $1',
+      [key]
+    );
+    expect(c.n).toBe('0');
+  });
   it('another patient cannot attach to or list a row they cannot see', async () => {
     const rowId = await seedRow(id.patientA, '2026-12-03', 'draft');
     const noAccess = await call(

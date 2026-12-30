@@ -68,6 +68,7 @@ export class FakeDb implements DbPort, DoseRepository {
     reviewedBy: string;
     reviewedAt: string;
   }[] = [];
+  public amendments: { id: string; doses: DoseValues }[] = [];
   /** Test hook: error thrown by insertResponse (simulates a DB failure). */
   public insertResponseError: Error | null = null;
   private ctx: SessionContext | null = null;
@@ -147,6 +148,15 @@ export class FakeDb implements DbPort, DoseRepository {
     this.reviewedUpdates.push({ id, doses: doctorPrescribedDoses, reviewedBy, reviewedAt });
   }
 
+  async amendPrescription(id: string, doctorPrescribedDoses: DoseValues): Promise<void> {
+    const row = this.rows.get(id);
+    // Real SQL: WHERE status = 'reviewed'; V25 lets a doctor change only the doses.
+    if (!row || !this.canSeeRow(row) || row.status !== 'reviewed') {
+      throw new Error('Prescription could not be amended');
+    }
+    row.doctorPrescribedDoses = { ...doctorPrescribedDoses };
+    this.amendments.push({ id, doses: doctorPrescribedDoses });
+  }
   async insertResponse(input: NewDoctorResponseInput): Promise<DoctorResponseRecord> {
     if (this.insertResponseError) throw this.insertResponseError;
     const rec: DoctorResponseRecord = { ...input };

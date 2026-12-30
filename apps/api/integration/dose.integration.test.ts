@@ -447,7 +447,7 @@ describe('atomicity: a failure mid-review persists nothing', () => {
     await expectNothingPersisted(rowId);
   });
 
-  it('a real DB-side RLS rejection of the response insert rolls everything back', async () => {
+  it('a real DB-side RLS rejection (42501) of the response insert is a 403 and rolls everything back', async () => {
     const rowId = await seedRow(id.patientA, '2026-06-10', 'pending');
     const real = withRepoOverride((repo) => {
       const insert = repo.insertResponse.bind(repo);
@@ -458,7 +458,7 @@ describe('atomicity: a failure mid-review persists nothing', () => {
       doctorPrescribedDoses: { neoral_tac: '3/2' },
       additionalTests: [],
     });
-    expect(r.status).toBe(500);
+    expect(r.status).toBe(403);
     await expectNothingPersisted(rowId);
   });
 });
