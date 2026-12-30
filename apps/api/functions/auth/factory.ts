@@ -42,6 +42,7 @@ export function buildConfig(env: Env): AuthConfig {
     otpSendMaxPerHour: intEnv(env, 'OTP_SEND_MAX_PER_HOUR', 3),
     otpSendWindowSeconds: intEnv(env, 'OTP_SEND_WINDOW_SECONDS', 3600),
     otpResendAfterSeconds: intEnv(env, 'OTP_RESEND_AFTER_SECONDS', 60),
+    signupMaxPerHour: intEnv(env, 'SIGNUP_MAX_PER_HOUR', 30),
     // Configurable branding — never hardcode a final brand name in logic.
     appName: strEnv(env, 'APP_NAME', 'PostOp Care'),
   };

@@ -39,3 +39,18 @@ export async function enforceSendRateLimit(deps: AuthDeps, phone: string): Promi
     throw new AppError('RATE_LIMITED', 'Too many OTP requests. Try again later.');
   }
 }
+
+export function signupRateKey(now: Date): string {
+  return `signup_rate:${Math.floor(now.getTime() / 3_600_000)}`;
+}
+
+/**
+ * Global cap on NEW account creation per hour (bucketed by clock hour). Throws
+ * RATE_LIMITED. Existing accounts never reach this check.
+ */
+export async function enforceSignupRateLimit(deps: AuthDeps): Promise<void> {
+  const count = await deps.redis.incrWithExpire(signupRateKey(deps.clock.now()), 3600);
+  if (count > deps.config.signupMaxPerHour) {
+    throw new AppError('RATE_LIMITED', 'Sign-ups are temporarily limited. Try again later.');
+  }
+}

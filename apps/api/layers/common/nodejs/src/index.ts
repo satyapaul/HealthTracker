@@ -17,6 +17,9 @@ export {
   setRlsContext,
   withRlsTransaction,
   assertNotPrivileged,
+  assertAccountActive,
+  getAccountStatus,
+  AccountStatusError,
 } from './pg';
 export type { DbConstraintKind } from './pg-errors';
 export {

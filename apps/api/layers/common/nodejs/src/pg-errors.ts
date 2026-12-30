@@ -28,6 +28,7 @@ const INVALID_INPUT_CODES = new Set([
   '22007', // invalid_datetime_format
   '22003', // numeric_value_out_of_range
   '22001', // string_data_right_truncation
+  '22023', // invalid_parameter_value (raised by the V32 definer functions)
 ]);
 
 /**

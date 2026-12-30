@@ -19,6 +19,11 @@ export interface OAuthProfile {
    */
   emailVerified: boolean;
   displayName: string;
+  /**
+   * Role a brand-new account is created with (self-signup). Only honoured when
+   * no identity exists yet; defaults to 'patient'.
+   */
+  signupRole?: 'patient' | 'doctor';
 }
 
 export interface GoogleExchangeInput {

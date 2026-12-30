@@ -109,13 +109,18 @@ class PgAuthRepository implements AuthRepository {
     return rows[0] ? toUser(rows[0]) : null;
   }
   async createUser(input: NewUserInput): Promise<UserRecord> {
-    // The function fixes role = 'patient' and status = 'active'; callers cannot
-    // mint another role through it. Fail loudly if the service ever asks.
-    if (input.role !== 'patient' || input.status !== 'active') {
-      throw new Error('createUser: only active patient users can be created at login');
+    // auth_signup_user only creates patient/doctor accounts in pending_review
+    // (and a placeholder chart for patients); callers cannot mint another role
+    // or an active account through it. Fail loudly if the service ever asks.
+    if (
+      (input.role !== 'patient' && input.role !== 'doctor') ||
+      input.status !== 'pending_review'
+    ) {
+      throw new Error('createUser: only pending_review patient/doctor users can be created');
     }
-    const { rows } = await this.client.query('SELECT * FROM auth_create_user($1, $2, $3, $4)', [
+    const { rows } = await this.client.query('SELECT * FROM auth_signup_user($1, $2, $3, $4, $5)', [
       input.id,
+      input.role,
       input.displayName,
       input.email,
       input.phoneNumber,

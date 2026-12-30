@@ -22,6 +22,8 @@ export interface AuthConfig {
   otpSendWindowSeconds: number;
   /** Resend cooldown surfaced to the client (seconds). */
   otpResendAfterSeconds: number;
+  /** Max NEW accounts created per clock hour, across all callers. */
+  signupMaxPerHour: number;
   /** App name for the non-PHI SMS body. */
   appName: string;
 }

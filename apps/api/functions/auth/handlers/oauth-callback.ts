@@ -62,14 +62,14 @@ async function completeLogin(
   eventType: AuthEventType
 ): Promise<HttpResponse> {
   const result = await deps.db.transaction(async (repo) => {
-    const { user } = await resolveUserForIdentity(deps, repo, provider, profile);
+    const { user, created } = await resolveUserForIdentity(deps, repo, provider, profile);
     await repo.setSessionContext({
       userId: user.id,
       role: user.role,
       patientId: user.linkedPatientId,
     });
     const session = await issueSession(deps, repo, user);
-    return { user, session };
+    return { user, session, created };
   });
 
   await deps.audit.write({
@@ -79,6 +79,16 @@ async function completeLogin(
     occurredAt: deps.clock.now().toISOString(),
     detail: { provider },
   });
+
+  if (result.created) {
+    await deps.audit.write({
+      eventType: 'AUTH_SIGNUP',
+      userId: result.user.id,
+      subjectRef: profile.providerSubject,
+      occurredAt: deps.clock.now().toISOString(),
+      detail: { provider, role: result.user.role },
+    });
+  }
 
   deps.logger.info('auth.login.success', { provider, userId: result.user.id });
 

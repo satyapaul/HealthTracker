@@ -548,3 +548,93 @@ describe('GET /auth/me', () => {
     expect(parse(res.body).error?.code).toBe('UNAUTHENTICATED');
   });
 });
+
+describe('POST /auth/otp/verify — self sign-up', () => {
+  async function challengeFor(b: ReturnType<typeof makeBundle>, phone: string, code = '123456') {
+    b.ids.otpQueue = [code];
+    await route(
+      b.deps,
+      req({ method: 'POST', path: '/auth/otp/send', body: jsonBody({ phone_number: phone }) })
+    );
+    return [...b.db.otp.keys()].pop() as string;
+  }
+  const verify = (
+    b: ReturnType<typeof makeBundle>,
+    challengeId: string,
+    extra: Record<string, unknown> = {}
+  ) =>
+    route(
+      b.deps,
+      req({
+        method: 'POST',
+        path: '/auth/otp/verify',
+        body: jsonBody({ challengeId, otp: '123456', ...extra }),
+      })
+    );
+
+  it('a new phone becomes a pending_review patient with a linked chart and an AUTH_SIGNUP audit', async () => {
+    const b = makeBundle();
+    const res = await verify(b, await challengeFor(b, '+919000000001'));
+    expect(res.statusCode).toBe(200);
+    const data = parse(res.body).data as { user: { id: string; role: string; status: string } };
+    expect(data.user.role).toBe('patient');
+    expect(data.user.status).toBe('pending_review');
+    const stored = b.db.users.get(data.user.id);
+    expect(stored?.status).toBe('pending_review');
+    expect(stored?.linkedPatientId).not.toBeNull();
+    expect(b.db.sessionContexts[0].patientId).toBe(stored?.linkedPatientId);
+    const signup = b.audit.events.find((e) => e.eventType === 'AUTH_SIGNUP');
+    expect(signup?.userId).toBe(data.user.id);
+    expect(JSON.stringify(signup)).not.toContain('+919000000001');
+  });
+
+  it('signupRole doctor creates a pending doctor without a chart', async () => {
+    const b = makeBundle();
+    const res = await verify(b, await challengeFor(b, '+919000000002'), { signupRole: 'doctor' });
+    expect(res.statusCode).toBe(200);
+    const data = parse(res.body).data as { user: { id: string; role: string; status: string } };
+    expect(data.user.role).toBe('doctor');
+    expect(data.user.status).toBe('pending_review');
+    expect(b.db.users.get(data.user.id)?.linkedPatientId).toBeNull();
+  });
+
+  it.each(['caregiver', 'admin', 'superuser', 42])(
+    'rejects signupRole %s with VALIDATION_ERROR and creates no user',
+    async (role) => {
+      const b = makeBundle();
+      const res = await verify(b, await challengeFor(b, '+919000000003'), { signupRole: role });
+      expect(res.statusCode).toBe(400);
+      expect(parse(res.body).error?.code).toBe('VALIDATION_ERROR');
+      expect(b.db.users.size).toBe(0);
+    }
+  );
+
+  it('an existing identity ignores signupRole and keeps its role and status', async () => {
+    const b = makeBundle();
+    const first = await verify(b, await challengeFor(b, '+919000000004'));
+    const userId = (parse(first.body).data as { user: { id: string } }).user.id;
+    b.db.users.get(userId)!.status = 'active';
+    const second = await verify(b, await challengeFor(b, '+919000000004'), {
+      signupRole: 'doctor',
+    });
+    const data = parse(second.body).data as { user: { id: string; role: string; status: string } };
+    expect(data.user).toMatchObject({ id: userId, role: 'patient', status: 'active' });
+    expect(b.db.users.size).toBe(1);
+    expect(b.audit.events.filter((e) => e.eventType === 'AUTH_SIGNUP')).toHaveLength(1);
+  });
+
+  it('caps new sign-ups per hour with RATE_LIMITED (429) while existing users can still log in', async () => {
+    const b = makeBundle();
+    b.deps.config.signupMaxPerHour = 1;
+    const first = await verify(b, await challengeFor(b, '+919000000005'));
+    expect(first.statusCode).toBe(200);
+    const blocked = await verify(b, await challengeFor(b, '+919000000006'));
+    expect(blocked.statusCode).toBe(429);
+    expect(parse(blocked.body).error?.code).toBe('RATE_LIMITED');
+    expect(b.db.users.size).toBe(1);
+    // The blocked OTP stays spent (the verified mark is not rolled back).
+    expect([...b.db.otp.values()].pop()?.verifiedAt).not.toBeNull();
+    const again = await verify(b, await challengeFor(b, '+919000000005'));
+    expect(again.statusCode).toBe(200);
+  });
+});

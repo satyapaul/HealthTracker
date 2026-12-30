@@ -95,3 +95,39 @@ export async function assertNotPrivileged(pool: Pool): Promise<void> {
     );
   }
 }
+
+/**
+ * Thrown by {@link assertAccountActive} when the session user's account is not
+ * `active` (pending_review, rejected, pending_verification, disabled, or no user
+ * row at all). Carries only the opaque status string — no PHI.
+ */
+export class AccountStatusError extends Error {
+  readonly accountStatus: string;
+  constructor(accountStatus: string) {
+    super('Account is not active');
+    this.name = 'AccountStatusError';
+    this.accountStatus = accountStatus;
+  }
+}
+
+/**
+ * API-layer account-status gate (defence in depth beside the V31 restrictive RLS
+ * policies). Call right after {@link setRlsContext} inside the transaction.
+ * Reads the session user's own status via `app_session_user_status()`; anything
+ * other than `active` (including a missing user row) throws.
+ */
+export async function assertAccountActive(client: PoolClient): Promise<void> {
+  const { rows } = await client.query<{ s: string | null }>(
+    'SELECT app_session_user_status() AS s'
+  );
+  const status = rows[0]?.s ?? null;
+  if (status !== 'active') throw new AccountStatusError(status ?? 'unknown');
+}
+
+/** The session user's own account status (null when there is no user row). */
+export async function getAccountStatus(client: PoolClient): Promise<string | null> {
+  const { rows } = await client.query<{ s: string | null }>(
+    'SELECT app_session_user_status() AS s'
+  );
+  return rows[0]?.s ?? null;
+}

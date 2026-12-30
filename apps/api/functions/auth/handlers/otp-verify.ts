@@ -28,13 +28,14 @@ import { resolveUserForIdentity } from '../services/identity';
 import { issueSession, type IssuedSession } from '../services/session';
 
 type VerifyOutcome =
-  | { ok: true; user: UserRecord; session: IssuedSession }
+  | { ok: true; user: UserRecord; session: IssuedSession; created: boolean }
   | { ok: false; error: AppError };
 
 export async function handleOtpVerify(deps: AuthDeps, req: AuthRequest): Promise<HttpResponse> {
   const body = parseJsonBody(req);
   const challengeId = requireString(body, 'challengeId');
   const otp = requireString(body, 'otp');
+  const signupRole = parseSignupRole(body);
 
   const now = deps.clock.now();
 
@@ -83,15 +84,27 @@ export async function handleOtpVerify(deps: AuthDeps, req: AuthRequest): Promise
       email: null,
       emailVerified: false,
       displayName: challenge.phoneNumber,
+      signupRole,
     };
-    const { user } = await resolveUserForIdentity(deps, repo, 'sms', profile);
+    let resolved;
+    try {
+      resolved = await resolveUserForIdentity(deps, repo, 'sms', profile);
+    } catch (err) {
+      // The signup cap is checked before any account write. Return (not throw)
+      // so the spent-OTP write above still commits; throw after the commit.
+      if (err instanceof AppError && err.code === 'RATE_LIMITED') {
+        return { ok: false, error: err };
+      }
+      throw err;
+    }
+    const { user, created } = resolved;
     await repo.setSessionContext({
       userId: user.id,
       role: user.role,
       patientId: user.linkedPatientId,
     });
     const session = await issueSession(deps, repo, user);
-    return { ok: true, user, session };
+    return { ok: true, user, session, created };
   });
 
   // Transaction has committed (attempt counts / invalidation are durable).
@@ -107,11 +120,37 @@ export async function handleOtpVerify(deps: AuthDeps, req: AuthRequest): Promise
     detail: { provider: 'sms' },
   });
 
+  if (result.created) {
+    await deps.audit.write({
+      eventType: 'AUTH_SIGNUP',
+      userId: result.user.id,
+      occurredAt: now.toISOString(),
+      detail: { provider: 'sms', role: result.user.role },
+    });
+  }
   deps.logger.info('auth.login.success', { provider: 'sms', userId: result.user.id });
 
   return respondOk({
     sessionToken: result.session.sessionToken,
     expiresAt: result.session.expiresAt,
-    user: { id: result.user.id, role: result.user.role, displayName: result.user.displayName },
+    user: {
+      id: result.user.id,
+      role: result.user.role,
+      displayName: result.user.displayName,
+      status: result.user.status,
+    },
+  });
+}
+
+/**
+ * Optional `signupRole`: only patient or doctor may self-sign-up. Caregiver and
+ * admin (or anything else) are rejected. Ignored later for an existing identity.
+ */
+function parseSignupRole(body: Record<string, unknown>): 'patient' | 'doctor' | undefined {
+  const raw = body.signupRole;
+  if (raw === undefined || raw === null) return undefined;
+  if (raw === 'patient' || raw === 'doctor') return raw;
+  throw new AppError('VALIDATION_ERROR', "Field 'signupRole' must be 'patient' or 'doctor'", {
+    field: 'signupRole',
   });
 }

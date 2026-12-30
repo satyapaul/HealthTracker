@@ -29,6 +29,8 @@ import { handler as followupHandler } from '../functions/followup';
 import { handler as doseHandler } from '../functions/dose';
 import { handler as hospitalHandler } from '../functions/hospital';
 import { handler as milestoneHandler } from '../functions/milestone';
+import { handlerWithDeps as onboardingHandlerWithDeps } from '../functions/onboarding';
+import { buildDeps as buildOnboardingDeps } from '../functions/onboarding/factory';
 import { httpHandler as notificationHandler } from '../functions/notification';
 import { handlerWithDeps as chatHandlerWithDeps } from '../functions/chat';
 import { buildDeps as buildChatDeps } from '../functions/chat/factory';
@@ -177,6 +179,7 @@ export async function startRealStack(
   const dose = doseHandler as unknown as LambdaFn;
   const hospital = hospitalHandler as unknown as LambdaFn;
   const milestone = milestoneHandler as unknown as LambdaFn;
+  const onboarding = onboardingHandlerWithDeps(buildOnboardingDeps(effEnv)) as unknown as LambdaFn;
   const notification = notificationHandler as unknown as LambdaFn;
   const redis = createRedisClient(env.REDIS_URL);
   const uploadIntents = makeRedisUploadIntents(redis);
@@ -213,6 +216,7 @@ export async function startRealStack(
   function route(pathname: string): LambdaFn | null {
     if (pathname.startsWith('/auth/')) return auth;
     if (pathname.startsWith('/admin/')) return admin;
+    if (pathname.startsWith('/onboarding/')) return onboarding;
     if (pathname === '/patients' || pathname.startsWith('/patients/')) return patient;
     if (pathname.startsWith('/followup/')) {
       if (/\/(response|prescription|dose-changes)$/.test(pathname)) return dose;

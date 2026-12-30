@@ -132,7 +132,10 @@ export class FakeDb implements DbPort, AuthRepository {
     return id ? (this.users.get(id) ?? null) : null;
   }
   async createUser(input: NewUserInput): Promise<UserRecord> {
-    const user: UserRecord = { ...input, linkedPatientId: null };
+    const user: UserRecord = {
+      ...input,
+      linkedPatientId: input.role === 'patient' ? `patient-of-${input.id}` : null,
+    };
     this.users.set(user.id, user);
     if (user.email) this.usersByEmail.set(user.email.toLowerCase(), user.id);
     return user;
@@ -213,5 +216,6 @@ export const defaultConfig: AuthConfig = {
   otpSendMaxPerHour: 3,
   otpSendWindowSeconds: 3600,
   otpResendAfterSeconds: 60,
+  signupMaxPerHour: 30,
   appName: 'PostOp Care',
 };

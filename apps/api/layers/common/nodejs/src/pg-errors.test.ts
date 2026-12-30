@@ -16,6 +16,7 @@ describe('classifyPgError', () => {
     ['22007', 'invalid_input'],
     ['22003', 'invalid_input'],
     ['22001', 'invalid_input'],
+    ['22023', 'invalid_input'],
   ])('maps %s to %s', (code, kind) => {
     const e = classifyPgError({ code, constraint: 'some_constraint' });
     expect(e).toBeInstanceOf(DbConstraintError);

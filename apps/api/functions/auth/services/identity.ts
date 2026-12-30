@@ -11,12 +11,13 @@
  *       unverified email as the join key is an account-takeover surface.
  *     - If the email matches but is NOT provider-verified, refuse to link or
  *       log in as that user -> CONFLICT (explicit/verified linking required).
- * - Else create a new user (role defaults to 'patient') + identity.
+ * - Else create a new pending_review user (patient or doctor) + identity.
  */
 import type { AuthDeps } from '../deps';
 import type { AuthProvider, AuthRepository, UserRecord } from '../ports/db';
 import type { OAuthProfile } from '../ports/oauth';
 import { AppError } from '../envelope';
+import { enforceSignupRateLimit } from './otp';
 
 export interface ResolvedUser {
   user: UserRecord;
@@ -66,16 +67,19 @@ export async function resolveUserForIdentity(
     }
   }
 
-  // Brand-new user. Role defaults to 'patient' (invite/allowlist elevation is a
-  // later WP). Status active on first successful federated/OTP login.
+  // Brand-new user (self-signup). The role is the person's own choice between
+  // patient and doctor (default patient); the account starts pending_review and
+  // an admin must approve it. Capped globally per hour; existing accounts above
+  // are unaffected.
+  await enforceSignupRateLimit(deps);
   const userId = deps.ids.uuid();
   const user = await repo.createUser({
     id: userId,
-    role: 'patient',
+    role: profile.signupRole ?? 'patient',
     displayName: profile.displayName,
     email: profile.email,
     phoneNumber: provider === 'sms' ? profile.providerSubject : null,
-    status: 'active',
+    status: 'pending_review',
   });
   await repo.createIdentity({
     id: deps.ids.uuid(),

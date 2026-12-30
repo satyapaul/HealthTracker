@@ -15,7 +15,14 @@
  */
 
 export type UserRole = 'patient' | 'caregiver' | 'doctor' | 'admin';
-export type UserStatus = 'active' | 'pending_verification' | 'disabled';
+export type UserStatus =
+  | 'active'
+  | 'pending_verification'
+  | 'disabled'
+  | 'pending_review'
+  | 'rejected';
+/** Roles a person may pick when signing up themselves. */
+export type SignupRole = 'patient' | 'doctor';
 export type AuthProvider = 'google' | 'x' | 'sms';
 
 export interface UserRecord {
@@ -46,11 +53,11 @@ export interface OtpChallengeRecord {
 
 export interface NewUserInput {
   id: string;
-  role: UserRole;
+  role: SignupRole;
   displayName: string;
   email: string | null;
   phoneNumber: string | null;
-  status: UserStatus;
+  status: 'pending_review';
 }
 
 export interface NewIdentityInput {

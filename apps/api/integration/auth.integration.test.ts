@@ -84,7 +84,9 @@ beforeAll(() => {
     clock: systemClock,
     ids: cryptoIds,
     logger: { info: () => {}, warn: () => {}, error: () => {} },
-    config: buildConfig({}), // production defaults: 3 sends/hour, 5 attempts, 30d session
+    // production defaults (3 sends/hour, 5 attempts, 30d session); the global sign-up
+    // cap is raised because its Redis counter outlives a single test run.
+    config: buildConfig({ SIGNUP_MAX_PER_HOUR: '1000' }),
   };
   handler = handlerWithDeps(deps);
 });
@@ -144,12 +146,18 @@ describe('OTP sign-in persists to real Postgres and Redis', () => {
     userId = r.json.data.user.id;
     expect(r.json.data.user.role).toBe('patient');
 
-    const [u] = await rows<{ role: string; phone_number: string; status: string }>(
-      adminPool,
-      'SELECT role, phone_number, status FROM users WHERE id = $1',
-      [userId]
-    );
-    expect(u).toMatchObject({ role: 'patient', phone_number: phone, status: 'active' });
+    expect(r.json.data.user.status).toBe('pending_review');
+    const [u] = await rows<{
+      role: string;
+      phone_number: string;
+      status: string;
+      linked_patient_id: string | null;
+    }>(adminPool, 'SELECT role, phone_number, status, linked_patient_id FROM users WHERE id = $1', [
+      userId,
+    ]);
+    // Self sign-up: pending_review, with a placeholder chart already linked.
+    expect(u).toMatchObject({ role: 'patient', phone_number: phone, status: 'pending_review' });
+    expect(u.linked_patient_id).not.toBeNull();
 
     const [ident] = await rows<{ provider: string; provider_subject: string }>(
       adminPool,
@@ -167,7 +175,8 @@ describe('OTP sign-in persists to real Postgres and Redis', () => {
 
     // The authorizer reads exactly this key.
     const cached = JSON.parse((await redis.get(`session:${token}`)) as string);
-    expect(cached).toEqual({ userId, role: 'patient', patientId: null });
+    // The session carries the placeholder chart created at sign-up.
+    expect(cached).toEqual({ userId, role: 'patient', patientId: expect.any(String) });
     const ttl = await redis.ttl(`session:${token}`);
     expect(ttl).toBeGreaterThan(0);
     expect(ttl).toBeLessThanOrEqual(2_592_000);
