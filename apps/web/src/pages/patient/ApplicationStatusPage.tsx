@@ -9,6 +9,8 @@ import { useSession } from '../../auth/useSession';
 import { ApplicationStatusCard } from '../../features/onboarding/ApplicationStatusCard';
 import { useApplicationStatus } from '../../features/onboarding/useApplicationStatus';
 import type { OnboardingHospital } from '../../api/types';
+import { MIN_DATE, todayIso } from '../../lib/dates';
+import { pinVirtualHospital } from '../../features/hospitals/virtual-hospital';
 
 const PLACEHOLDER_MAX_ID = 'PENDING-';
 
@@ -42,7 +44,7 @@ export function ApplicationStatusPage() {
     let active = true;
     onboardingApi
       .hospitals()
-      .then((r) => active && setHospitals(r.hospitals))
+      .then((r) => active && setHospitals(pinVirtualHospital(r.hospitals)))
       .catch(() => undefined);
     if (patientId) {
       patientApi
@@ -165,6 +167,8 @@ export function ApplicationStatusPage() {
           <TextField
             label="Date of operation"
             type="date"
+            min={MIN_DATE}
+            max={todayIso()}
             value={f.dateOfOperation}
             onChange={set('dateOfOperation')}
           />

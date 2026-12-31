@@ -49,6 +49,30 @@ describe('ReviewQueuePage', () => {
     );
   });
 
+  it('flags a Virtual Hospital applicant with a Virtual badge', async () => {
+    stubApi((url) =>
+      url.startsWith('/admin/onboarding/queue')
+        ? {
+            items: [
+              {
+                ...entry,
+                doctor: {
+                  hospitalId: '00000000-0000-0000-0000-000000000000',
+                  hospitalName: 'Virtual Hospital',
+                  roleAtHospital: null,
+                },
+              },
+            ],
+          }
+        : {}
+    );
+    render(
+      <MemoryRouter>
+        <ReviewQueuePage />
+      </MemoryRouter>
+    );
+    expect(await screen.findByText('Virtual')).toBeInTheDocument();
+  });
   it('approves a pending user', async () => {
     const { calls } = stubApi((url) =>
       url.startsWith('/admin/onboarding/queue')

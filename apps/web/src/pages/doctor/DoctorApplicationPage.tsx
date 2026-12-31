@@ -8,6 +8,7 @@ import { clearSession } from '../../api/session';
 import { ApplicationStatusCard } from '../../features/onboarding/ApplicationStatusCard';
 import { useApplicationStatus } from '../../features/onboarding/useApplicationStatus';
 import type { OnboardingHospital } from '../../api/types';
+import { pinVirtualHospital } from '../../features/hospitals/virtual-hospital';
 
 /**
  * Doctor application screen shown while the account is pending review or was
@@ -26,7 +27,7 @@ export function DoctorApplicationPage() {
     let active = true;
     onboardingApi
       .hospitals()
-      .then((r) => active && setHospitals(r.hospitals))
+      .then((r) => active && setHospitals(pinVirtualHospital(r.hospitals)))
       .catch((err) => {
         if (active) setError(err instanceof ApiError ? err.message : 'Could not load hospitals.');
       });

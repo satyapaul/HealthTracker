@@ -43,6 +43,30 @@ const wrap = () =>
   );
 
 describe('ApplicationStatusPage', () => {
+  it('constrains the operation date and pins the Virtual Hospital first', async () => {
+    setSession({ token: 't', role: 'patient', patientId: 'p1', accountStatus: 'rejected' });
+    stubApi((url) => {
+      if (url === '/onboarding/status')
+        return { status: 'rejected', role: 'patient', rejectionReason: 'x' };
+      if (url === '/onboarding/hospitals')
+        return {
+          hospitals: [
+            { id: 'h1', hospitalName: 'City' },
+            { id: '00000000-0000-0000-0000-000000000000', hospitalName: 'Virtual Hospital' },
+          ],
+        };
+      return chart;
+    });
+    wrap();
+    const date = await screen.findByLabelText('Date of operation');
+    expect(date).toHaveAttribute('min', '1900-01-01');
+    expect(date).toHaveAttribute('max', new Date().toISOString().slice(0, 10));
+    const select = screen.getByLabelText('Hospital of operation');
+    await waitFor(() => expect(select.querySelectorAll('option')).toHaveLength(3));
+    expect(select.querySelectorAll('option')[1]).toHaveTextContent(
+      'Virtual / Remote Consultation (no physical hospital)'
+    );
+  });
   it('shows the under-review state without a re-apply button', async () => {
     stubFor('pending_review', null);
     wrap();

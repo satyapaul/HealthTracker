@@ -37,4 +37,29 @@ describe('DoctorApplicationPage', () => {
     expect(put.method).toBe('PUT');
     expect(put.body).toMatchObject({ displayName: 'Dr Example', hospitalId: 'h1' });
   });
+  it('pins the Virtual Hospital first in the hospital select', async () => {
+    setSession({ token: 't', role: 'doctor', accountStatus: 'pending_review' });
+    stubApi((url) => {
+      if (url === '/onboarding/status')
+        return { status: 'pending_review', role: 'doctor', rejectionReason: null };
+      if (url === '/onboarding/hospitals')
+        return {
+          hospitals: [
+            { id: 'h1', hospitalName: 'City' },
+            { id: '00000000-0000-0000-0000-000000000000', hospitalName: 'Virtual Hospital' },
+          ],
+        };
+      return null;
+    });
+    render(
+      <MemoryRouter>
+        <DoctorApplicationPage />
+      </MemoryRouter>
+    );
+    const select = await screen.findByLabelText('Hospital');
+    await waitFor(() => expect(select.querySelectorAll('option')).toHaveLength(3));
+    expect(select.querySelectorAll('option')[1]).toHaveTextContent(
+      'Virtual / Remote Consultation (no physical hospital)'
+    );
+  });
 });

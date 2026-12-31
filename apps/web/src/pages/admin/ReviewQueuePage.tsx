@@ -3,6 +3,7 @@ import { Button, Card } from '../../ui';
 import { adminApi } from '../../api/endpoints';
 import { ApiError } from '../../api/client';
 import type { ReviewQueueEntry } from '../../api/types';
+import { isVirtualHospital } from '../../features/hospitals/virtual-hospital';
 
 type Tab = 'pending_review' | 'rejected';
 
@@ -61,6 +62,23 @@ export function ReviewQueuePage() {
   );
 }
 
+function VirtualBadge() {
+  return (
+    <span
+      style={{
+        marginLeft: '6px',
+        padding: '2px 8px',
+        borderRadius: 'var(--radius-md)',
+        background: 'var(--color-surface-accent)',
+        color: 'var(--color-primary)',
+        fontSize: '12px',
+        fontWeight: 700,
+      }}
+    >
+      Virtual
+    </span>
+  );
+}
 function ReviewCard({
   entry,
   canDecide,
@@ -107,7 +125,13 @@ function ReviewCard({
       {entry.doctor && (
         <p style={{ marginTop: '6px' }}>
           Hospital: {entry.doctor.hospitalName ?? 'Not submitted'}
+          {isVirtualHospital(entry.doctor.hospitalId) && <VirtualBadge />}
           {entry.doctor.roleAtHospital ? ` · ${entry.doctor.roleAtHospital}` : ''}
+        </p>
+      )}
+      {p && isVirtualHospital(p.procedureHospitalId) && (
+        <p style={{ marginTop: '6px' }}>
+          Hospital of operation: <VirtualBadge />
         </p>
       )}
       {p && (
