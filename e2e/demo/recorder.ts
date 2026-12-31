@@ -2,9 +2,11 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { copyFileSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { chromium, type Browser, type Locator, type Page } from '@playwright/test';
+import { chromium, devices, type Browser, type Locator, type Page } from '@playwright/test';
 
-export const VIEWPORT = { width: 1280, height: 800 };
+/** Phone form factor for every clip (iPhone 13: 390x844, DPR 3, touch). */
+const PHONE = devices['iPhone 13'];
+export const VIEWPORT = PHONE.viewport;
 export const OUT_DIR = path.resolve(__dirname, '../../demo-videos');
 const RAW_DIR = path.join(OUT_DIR, '.raw');
 
@@ -23,9 +25,9 @@ const OVERLAY_SCRIPT = `
     const cap = document.createElement('div');
     cap.id = '__demo_caption';
     cap.setAttribute('aria-hidden', 'true');
-    cap.style.cssText = 'position:fixed;bottom:96px;left:50%;transform:translateX(-50%);z-index:2147483647;' +
-      'max-width:70%;padding:10px 22px;border-radius:999px;background:rgba(20,24,26,0.92);color:#fff;' +
-      'font:600 18px system-ui,sans-serif;pointer-events:none;text-align:center;box-shadow:0 4px 14px rgba(0,0,0,.35)';
+    cap.style.cssText = 'position:fixed;bottom:88px;left:50%;transform:translateX(-50%);z-index:2147483647;' +
+      'max-width:92%;padding:8px 14px;border-radius:16px;background:rgba(20,24,26,0.92);color:#fff;' +
+      'font:600 14px system-ui,sans-serif;pointer-events:none;text-align:center;box-shadow:0 4px 14px rgba(0,0,0,.35)';
     const dot = document.createElement('div');
     dot.id = '__demo_cursor';
     dot.setAttribute('aria-hidden', 'true');
@@ -149,7 +151,7 @@ export async function record(
 ): Promise<string> {
   mkdirSync(RAW_DIR, { recursive: true });
   const context = await browser.newContext({
-    viewport: VIEWPORT,
+    ...PHONE,
     recordVideo: { dir: RAW_DIR, size: VIEWPORT },
   });
   await context.addInitScript(OVERLAY_SCRIPT);

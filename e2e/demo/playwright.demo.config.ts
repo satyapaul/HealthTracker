@@ -17,7 +17,9 @@ export default defineConfig({
   expect: { timeout: 10_000 },
   use: { baseURL: `http://localhost:${PORT}`, actionTimeout: 15_000, navigationTimeout: 30_000 },
   // Headless shell; clips that open a PDF use launchPdfBrowser() (full Chromium) instead.
-  projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
+  projects: [
+    { name: 'chromium', use: { ...devices['iPhone 13'], defaultBrowserType: 'chromium' } },
+  ],
   webServer: {
     command: 'npm run stack',
     cwd: '../..',

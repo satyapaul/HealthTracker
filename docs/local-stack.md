@@ -133,10 +133,15 @@ approval and seeing a connected patient; reject with a reason, edit and re-apply
 npm run demo:videos
 ```
 
-Records five standalone videos into `demo-videos/` (1280x800, on-screen captions) from the
+Records five standalone videos into `demo-videos/` (phone form factor: Playwright `devices['iPhone 13']`,
+390x844 CSS px, touch, video size = viewport; on-screen captions) from the
 real UI with Playwright video, using the same stack setup as the e2e suite (port 8099,
 `OTP_SEND_MAX_PER_HOUR=1000`, `SIGNUP_MAX_PER_HOUR=1000`). Sources are `e2e/demo/`; the
-regression suite is unaffected. Phones and names are fresh per run.
+regression suite is unaffected. Phones and names are fresh per run. Existing users use the plain
+Sign in screen (no role choice); new accounts use Create account, then `Sign up as Patient` or
+`Sign up as Doctor`. Check the output size with
+`ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=p=0 demo-videos/<name>.mp4`,
+which should print `390,844`.
 
 - `self-onboarding`: patient and doctor sign up (pending state), the admin approves both and
   rejects a third applicant with a reason, the applicant sees the reason, corrects and re-applies,

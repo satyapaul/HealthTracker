@@ -86,12 +86,18 @@ async function login(page: Page, phone: string, who: string) {
   await caption(page, `${who}: signed in`);
   await pause(page, 1800);
 }
-/** First login of a new phone: pick the sign-up role in the UI, enter the OTP. */
+/** First login of a new phone: Create account, pick 'Sign up as ...', enter the OTP. */
 async function signUp(page: Page, phone: string, role: 'patient' | 'doctor', who: string) {
   await page.goto('/#/welcome');
   await step(page, `${who}: sign up with a mobile number`, 2000);
   await type(page, page.getByLabel('Enter Mobile Number'), phone, 30);
-  await click(page, page.getByLabel(role === 'patient' ? 'I am a patient' : 'I am a doctor'));
+  await click(page, page.getByRole('button', { name: 'Create account' }));
+  await click(
+    page,
+    page.getByRole('button', {
+      name: role === 'patient' ? 'Sign up as Patient' : 'Sign up as Doctor',
+    })
+  );
   await click(page, page.getByRole('button', { name: 'Send OTP' }));
   await type(page, page.getByLabel('Verification code'), OTP, 30);
   await click(page, page.getByRole('button', { name: /verify|continue|sign in/i }));
