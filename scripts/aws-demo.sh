@@ -52,7 +52,7 @@ run_remote() { # instance-id, shell command
   local id="$1" cmd="$2" cid status
   cid="$(aws ssm send-command --region "$REGION" --instance-ids "$id" \
     --document-name AWS-RunShellScript --timeout-seconds 1800 \
-    --parameters "$(printf '{"commands":["%s"]}' "$cmd")" \
+    --parameters "$(printf '{"commands":["%s"]}' "${cmd//\"/\\\"}")" \
     --query Command.CommandId --output text)"
   while :; do
     sleep 8
