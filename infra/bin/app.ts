@@ -9,6 +9,7 @@ import { ComputeStack } from '../lib/stacks/compute-stack';
 import { DataStack } from '../lib/stacks/data-stack';
 import { ObservabilityStack } from '../lib/stacks/observability-stack';
 import { EdgeStack } from '../lib/stacks/edge-stack';
+import { DemoStack } from '../lib/stacks/demo-stack';
 
 interface PostOpCareConfig {
   env: string;
@@ -145,6 +146,14 @@ const observabilityStack = new ObservabilityStack(app, `PostOpCare-Observability
 observabilityStack.addDependency(computeStack);
 observabilityStack.addDependency(messagingStack);
 tagStack(observabilityStack);
+
+// Stakeholder demo (single EC2 instance, self-contained; see docs/aws-demo.md).
+// Not part of the regular layered deploy and applies its own tags (Environment=demo).
+new DemoStack(app, 'PostOpCare-Demo', {
+  stackName: 'PostOpCare-Demo',
+  env: stackEnv,
+  config,
+});
 
 // Layer 4b: Edge / CDN (opt-in — see deployEdge above).
 // NOTE: WAF WebACLs for CloudFront MUST be created in us-east-1.

@@ -1,0 +1,42 @@
+# Real-stack (PostgreSQL + Redis + local file storage) image for the AWS
+# stakeholder demo. Two targets, both pushed to the PostOpCare demo ECR repo:
+#   app     - the realstack HTTP server serving the SPA + API from one origin
+#   migrate - Flyway with db/sql and db/flyway.conf baked in
+# NODE_ENV is deliberately NOT production: LOCAL_DEV_OTP is ignored when
+# NODE_ENV=production (apps/api/functions/auth/factory.ts). Demo only.
+#
+# Build: docker build --platform linux/arm64 --target app -f Dockerfile.realstack .
+# ---- build stage ----------------------------------------------------------
+FROM node:22-bookworm-slim AS build
+WORKDIR /app
+COPY package.json package-lock.json ./
+COPY tsconfig.base.json eslint.config.mjs ./
+COPY apps/web/package.json apps/web/
+COPY apps/api/package.json apps/api/
+COPY apps/api/layers/common/nodejs/package.json apps/api/layers/common/nodejs/
+COPY infra/package.json infra/
+COPY db/package.json db/
+COPY e2e/package.json e2e/
+RUN npm ci
+COPY . .
+RUN npm run stack:build
+# ---- app target -----------------------------------------------------------
+FROM node:22-bookworm-slim AS app
+WORKDIR /app
+ENV PORT=8080
+ENV WEB_DIST=/app/apps/web/dist
+ENV STORAGE_DIR=/data/storage
+# node_modules/@postopcare/common is a workspace symlink to the layer folder,
+# so the layer (package.json + dist) must be present at the same path.
+COPY --from=build /app/node_modules ./node_modules
+COPY --from=build /app/apps/api/dist ./apps/api/dist
+COPY --from=build /app/apps/web/dist ./apps/web/dist
+COPY --from=build /app/apps/api/layers/common/nodejs ./apps/api/layers/common/nodejs
+COPY --from=build /app/package.json ./package.json
+EXPOSE 8080
+CMD ["node", "apps/api/dist/realstack/server.js"]
+# ---- migrate target -------------------------------------------------------
+FROM flyway/flyway:10 AS migrate
+COPY db/sql /flyway/sql
+COPY db/flyway.conf /flyway/conf/flyway.conf
+CMD ["-configFiles=/flyway/conf/flyway.conf", "migrate"]

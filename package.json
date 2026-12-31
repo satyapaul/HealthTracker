@@ -34,6 +34,11 @@
     "test:e2e": "npm run e2e --workspace @postopcare/e2e",
     "test:integration": "npm run test:integration --workspace @postopcare/api",
     "prepare": "husky || true",
+    "aws-demo:deploy": "bash scripts/aws-demo.sh deploy",
+    "aws-demo:password": "bash scripts/aws-demo.sh password",
+    "aws-demo:stop": "bash scripts/aws-demo.sh stop",
+    "aws-demo:start": "bash scripts/aws-demo.sh start",
+    "aws-demo:teardown": "bash scripts/aws-demo.sh teardown",
     "demo:videos": "npm run demo:videos --workspace @postopcare/e2e"
   },
   "devDependencies": {

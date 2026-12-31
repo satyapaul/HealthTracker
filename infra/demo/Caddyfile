@@ -1,0 +1,35 @@
+# Auth gate for the stakeholder demo (see docs/aws-demo.md).
+#
+# The API authenticates with `Authorization: Bearer <token>`, which collides
+# with HTTP basic auth (same header). So basic auth is used only to hand out a
+# cookie: a request passes if it carries the demo_gate cookie OR the
+# X-Demo-Gate header (used by Playwright API requests); otherwise the visitor
+# gets a basic-auth challenge (user "demo") and, on success, the cookie.
+#
+# Env (from docker-compose): DEMO_HOST, BASIC_AUTH_HASH (bcrypt), GATE_TOKEN (hex).
+
+(proxy) {
+	# flush_interval -1 keeps the chat SSE stream unbuffered.
+	reverse_proxy app:8080 {
+		flush_interval -1
+	}
+}
+
+{$DEMO_HOST} {
+	@gate_header header X-Demo-Gate {$GATE_TOKEN}
+	@gate_cookie header_regexp gate Cookie (^|;\s*)demo_gate={$GATE_TOKEN}(;|$)
+
+	handle @gate_header {
+		import proxy
+	}
+	handle @gate_cookie {
+		import proxy
+	}
+	handle {
+		basic_auth {
+			demo {$BASIC_AUTH_HASH}
+		}
+		header +Set-Cookie "demo_gate={$GATE_TOKEN}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=2592000"
+		import proxy
+	}
+}

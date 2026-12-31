@@ -1,0 +1,12 @@
+**/node_modules
+**/dist
+.git
+CX-mocks
+Cursor
+demo-videos
+.local-storage*
+cdk.out
+.agents
+e2e/test-results
+**/.DS_Store
+docs/.DS_Store

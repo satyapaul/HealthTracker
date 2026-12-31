@@ -1,0 +1,121 @@
+# Stakeholder-demo stack on a single EC2 instance (see docs/aws-demo.md).
+# Lives at /opt/postopcare/docker-compose.yml; values come from the sibling
+# /opt/postopcare/.env (mode 600, written by bootstrap.sh from SSM). Nothing
+# secret is stored in this file. Only caddy publishes ports (80/443).
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: '10m'
+    max-file: '3'
+
+services:
+  postgres:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postopcare_master
+      POSTGRES_PASSWORD: ${PG_MASTER_PASSWORD:-unset}
+      POSTGRES_DB: postopcare
+    volumes:
+      - ./data/pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U postopcare_master -d postopcare']
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    logging: *logging
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ['redis-server', '--appendonly', 'yes']
+    volumes:
+      - ./data/redis:/data
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    logging: *logging
+
+  # One-shot tools (profile "tools"): run via `docker compose run --rm <name>`.
+  migrate:
+    image: ${ECR_REPO_URI:-unset}:migrate-${IMAGE_TAG:-none}
+    profiles: ['tools']
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      FLYWAY_URL: jdbc:postgresql://postgres:5432/postopcare
+      FLYWAY_USER: postopcare_master
+      FLYWAY_PASSWORD: ${PG_MASTER_PASSWORD:-unset}
+
+  # Mirrors db/local/app-login.sql: V2 creates postopcare_app as NOLOGIN, so give
+  # it a generated password. Must run after migrate (the role comes from V2).
+  dbinit:
+    image: postgres:16
+    profiles: ['tools']
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PGPASSWORD: ${PG_MASTER_PASSWORD:-unset}
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD:-unset}
+    entrypoint:
+      - sh
+      - -c
+      - >-
+        echo "ALTER ROLE postopcare_app WITH LOGIN PASSWORD :'pw';" |
+        psql -h postgres -U postopcare_master -d postopcare
+        -v ON_ERROR_STOP=1 -v pw="$$APP_DB_PASSWORD"
+
+  seed:
+    image: ${ECR_REPO_URI:-unset}:app-${IMAGE_TAG:-none}
+    profiles: ['tools']
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PG_ADMIN_URL: postgres://postopcare_master:${PG_MASTER_PASSWORD:-unset}@postgres:5432/postopcare
+    command: ['node', 'apps/api/dist/realstack/seed.js']
+
+  app:
+    image: ${ECR_REPO_URI:-unset}:app-${IMAGE_TAG:-none}
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      PORT: '8080'
+      DATABASE_URL: postgres://postopcare_app:${APP_DB_PASSWORD:-unset}@postgres:5432/postopcare
+      PG_ADMIN_URL: postgres://postopcare_master:${PG_MASTER_PASSWORD:-unset}@postgres:5432/postopcare
+      REDIS_URL: redis://redis:6379
+      LOCAL_DEV_OTP: '1'
+      PUBLIC_BASE_URL: https://${DEMO_HOST:-localhost}
+      CORS_ORIGINS: https://${DEMO_HOST:-localhost}
+      LOCAL_FILE_SIGNING_SECRET: ${SIGNING_SECRET:-unset-unset-unset-unset}
+      OTP_SEND_MAX_PER_HOUR: '200'
+      SIGNUP_MAX_PER_HOUR: '200'
+      STORAGE_DIR: /data/storage
+    volumes:
+      - ./data/storage:/data/storage
+    logging: *logging
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on:
+      - app
+    ports:
+      - '80:80'
+      - '443:443'
+    environment:
+      DEMO_HOST: ${DEMO_HOST:-localhost}
+      BASIC_AUTH_HASH: ${BASIC_AUTH_HASH:-unset}
+      GATE_TOKEN: ${GATE_TOKEN:-unset}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./data/caddy:/data
+    logging: *logging
