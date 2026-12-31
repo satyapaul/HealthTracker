@@ -2,11 +2,13 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { copyFileSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { chromium, devices, type Browser, type Locator, type Page } from '@playwright/test';
+import { devices, type Browser, type Locator, type Page } from '@playwright/test';
 
 /** Phone form factor for every clip (iPhone 13: 390x844, DPR 3, touch). */
 const PHONE = devices['iPhone 13'];
 export const VIEWPORT = PHONE.viewport;
+/** The admin console is website-only: its clips use a desktop browser window. */
+const DESKTOP = { viewport: { width: 1280, height: 800 } };
 export const OUT_DIR = path.resolve(__dirname, '../../demo-videos');
 const RAW_DIR = path.join(OUT_DIR, '.raw');
 
@@ -25,7 +27,7 @@ const OVERLAY_SCRIPT = `
     const cap = document.createElement('div');
     cap.id = '__demo_caption';
     cap.setAttribute('aria-hidden', 'true');
-    cap.style.cssText = 'position:fixed;bottom:88px;left:50%;transform:translateX(-50%);z-index:2147483647;' +
+    cap.style.cssText = 'position:fixed;bottom:6px;left:50%;transform:translateX(-50%);z-index:2147483647;' +
       'max-width:92%;padding:8px 14px;border-radius:16px;background:rgba(20,24,26,0.92);color:#fff;' +
       'font:600 14px system-ui,sans-serif;pointer-events:none;text-align:center;box-shadow:0 4px 14px rgba(0,0,0,.35)';
     const dot = document.createElement('div');
@@ -37,6 +39,20 @@ const OVERLAY_SCRIPT = `
     const t = sessionStorage.getItem(KEY) || '';
     cap.textContent = t;
     cap.style.display = t ? 'block' : 'none';
+    // Sit just above any fixed/sticky bottom bar (patient bottom nav, wizard footer).
+    const place = () => {
+      let top = window.innerHeight;
+      for (const el of document.body ? document.body.querySelectorAll('*') : []) {
+        const cs = getComputedStyle(el);
+        if (cs.position !== 'fixed' && cs.position !== 'sticky') continue;
+        const r = el.getBoundingClientRect();
+        if (r.height > 0 && r.width > 100 && r.bottom >= window.innerHeight - 2 && r.top > window.innerHeight / 2) top = Math.min(top, r.top);
+      }
+      cap.style.bottom = (window.innerHeight - top + 6) + 'px';
+    };
+    // Re-placed only when a caption changes (scanning the DOM on a timer slows the app).
+    window.__demoPlace = place;
+    place();
     window.addEventListener('mousemove', (e) => {
       dot.style.display = 'block';
       dot.style.left = e.clientX + 'px';
@@ -53,6 +69,7 @@ export async function caption(page: Page, text: string): Promise<void> {
   await page.evaluate((t) => {
     sessionStorage.setItem('__demo_caption', t);
     const el = document.getElementById('__demo_caption');
+    (window as unknown as { __demoPlace?: () => void }).__demoPlace?.();
     if (el) {
       el.textContent = t;
       el.style.display = t ? 'block' : 'none';
@@ -70,6 +87,10 @@ export async function step(page: Page, text: string, hold = 2500): Promise<void>
 
 async function glide(page: Page, target: Locator): Promise<void> {
   await target.scrollIntoViewIfNeeded();
+  // Centre the target so the bottom caption pill never sits on it.
+  await target
+    .evaluate((el) => el.scrollIntoView({ block: 'center', behavior: 'instant' }))
+    .catch(() => undefined);
   const box = await target.boundingBox();
   if (box) await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps: 18 });
 }
@@ -103,42 +124,12 @@ export async function choose(page: Page, target: Locator, label: string): Promis
 }
 
 /**
- * New-headless Chromium (launchPdfBrowser) on macOS captures video frames from the window minus an 88px
- * title/tool-bar inset, so a viewport-sized window loses its bottom 88px (padded grey).
- * Grow the window by that inset so frames cover the whole viewport. Override with
- * DEMO_WINDOW_INSET (0 on other platforms by default).
+ * On macOS, Chromium stops producing frames (and the clip stalls for minutes) once the
+ * display sleeps. Hold a display-sleep assertion for the life of this process.
  */
-async function fitWindow(page: Page): Promise<void> {
-  const inset = Number(process.env.DEMO_WINDOW_INSET ?? (process.platform === 'darwin' ? 88 : 0));
-  if (!inset) return;
-  const cdp = await page.context().newCDPSession(page);
-  const { windowId } = await cdp.send('Browser.getWindowForTarget');
-  await cdp.send('Browser.setWindowBounds', {
-    windowId,
-    bounds: { width: VIEWPORT.width, height: VIEWPORT.height + inset },
-  });
-  await cdp.detach();
-}
-const pdfBrowsers = new WeakSet<Browser>();
-/**
- * A full Chromium (new-headless mode) for clips that open a PDF in the in-app viewer:
- * the default headless shell has no PDF viewer and would record a blank frame. Only
- * those clips use it; it has shown intermittent multi-minute stalls on macOS, so the
- * other clips stay on the headless shell.
- */
-/**
- * On macOS, full Chromium stops producing frames (and the clip stalls for minutes)
- * once the display sleeps. Hold a display-sleep assertion for the life of this process.
- */
-function keepDisplayAwake(): void {
+export function keepDisplayAwake(): void {
   if (process.platform !== 'darwin') return;
   spawn('caffeinate', ['-d', '-w', String(process.pid)], { stdio: 'ignore' }).unref();
-}
-export async function launchPdfBrowser(): Promise<Browser> {
-  keepDisplayAwake();
-  const b = await chromium.launch({ channel: 'chromium' });
-  pdfBrowsers.add(b);
-  return b;
 }
 /**
  * Record one continuous clip: a fresh context (own session) with video on, run
@@ -147,18 +138,17 @@ export async function launchPdfBrowser(): Promise<Browser> {
 export async function record(
   browser: Browser,
   name: string,
-  fn: (page: Page) => Promise<void>
+  fn: (page: Page) => Promise<void>,
+  opts: { desktop?: boolean } = {}
 ): Promise<string> {
   mkdirSync(RAW_DIR, { recursive: true });
-  const context = await browser.newContext({
-    ...PHONE,
-    recordVideo: { dir: RAW_DIR, size: VIEWPORT },
-  });
+  const context = await browser.newContext(
+    opts.desktop
+      ? { ...DESKTOP, recordVideo: { dir: RAW_DIR, size: DESKTOP.viewport } }
+      : { ...PHONE, recordVideo: { dir: RAW_DIR, size: VIEWPORT } }
+  );
   await context.addInitScript(OVERLAY_SCRIPT);
   const page = await context.newPage();
-  if (pdfBrowsers.has(browser)) {
-    await fitWindow(page);
-  }
   const video = page.video();
   try {
     await fn(page);

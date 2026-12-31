@@ -16,7 +16,8 @@ export default defineConfig({
   reporter: [['list']],
   expect: { timeout: 10_000 },
   use: { baseURL: `http://localhost:${PORT}`, actionTimeout: 15_000, navigationTimeout: 30_000 },
-  // Headless shell; clips that open a PDF use launchPdfBrowser() (full Chromium) instead.
+  // Headless shell for every clip. At phone width reports open in a new tab (ReportViewer),
+  // so no clip needs the full-Chromium PDF viewer.
   projects: [
     { name: 'chromium', use: { ...devices['iPhone 13'], defaultBrowserType: 'chromium' } },
   ],

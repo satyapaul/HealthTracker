@@ -1,10 +1,10 @@
-import { expect, test, type Browser, type Page } from '@playwright/test';
+import { expect, test, type Browser, type Locator, type Page } from '@playwright/test';
 import {
   caption,
   choose,
   cleanOutputs,
   click,
-  launchPdfBrowser,
+  keepDisplayAwake,
   pause,
   publish,
   record,
@@ -43,6 +43,7 @@ const doctorName = `Dr Demo Physician ${tag}`;
 const doctorReply = 'Levels look stable. Prednisolone adjusted; please repeat labs in 7 days.';
 const clips: Record<string, string> = {};
 const onboardingClips: string[] = [];
+const onboardingAdminClips: string[] = [];
 const connectClips: string[] = [];
 
 /** A small but valid one-page PDF with readable text, so the in-app viewer shows something real. */
@@ -68,12 +69,16 @@ function labReportPdf(): Buffer {
   out += `trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
   return Buffer.from(out, 'latin1');
 }
-let pdfBrowser: Browser;
-test.beforeAll(async () => {
+test.beforeAll(async ({ request }) => {
   cleanOutputs();
-  pdfBrowser = await launchPdfBrowser();
+  // Clips stall for minutes when the macOS display sleeps; hold it awake for the run.
+  keepDisplayAwake();
+  // Warm the stack (first OTP send after start can stall for minutes on a loaded host),
+  // so the first recorded clip does not show a long 'Sending...'. Seeded admin phone only.
+  await request
+    .post('/auth/otp/send', { data: { phone_number: `+91${ADMIN_PHONE}` }, timeout: 300_000 })
+    .catch(() => undefined);
 });
-test.afterAll(async () => pdfBrowser?.close());
 async function login(page: Page, phone: string, who: string) {
   await page.goto('/#/welcome');
   await step(page, `${who}: sign in with a mobile number`, 2200);
@@ -121,6 +126,12 @@ function reviewCard(page: Page, name: string) {
   return page.getByText(name, { exact: false }).first().locator('xpath=ancestor::*[.//button][1]');
 }
 
+/** Admin console is website-only: record it in a desktop window. Clip paths are tagged by name. */
+const recordAdmin = (
+  browser: Browser,
+  name: string,
+  fn: (page: Page) => Promise<void>
+): Promise<string> => record(browser, name, fn, { desktop: true });
 test('record self-onboarding: applicants sign up', async ({ browser }) => {
   onboardingClips.push(
     await record(browser, 'onb-doctor', async (page) => {
@@ -151,8 +162,8 @@ test('record self-onboarding: applicants sign up', async ({ browser }) => {
   );
 });
 test('record self-onboarding: admin reviews', async ({ browser }) => {
-  onboardingClips.push(
-    await record(browser, 'onb-admin', async (page) => {
+  onboardingAdminClips.push(
+    await recordAdmin(browser, 'onb-admin', async (page) => {
       await login(page, ADMIN_PHONE, 'Admin');
       await click(page, page.getByRole('link', { name: 'Review Queue' }));
       await step(page, 'Review queue: everyone waiting for approval, with their details');
@@ -190,8 +201,10 @@ test('record self-onboarding: re-apply and approval', async ({ browser }) => {
       await expect(page.getByText('Your application is under review')).toBeVisible();
       await step(page, 'Re-submitted: back under review', 3000);
       await caption(page, '');
-    }),
-    await record(browser, 'onb-admin2', async (page) => {
+    })
+  );
+  onboardingAdminClips.push(
+    await recordAdmin(browser, 'onb-admin2', async (page) => {
       await login(page, ADMIN_PHONE, 'Admin');
       await click(page, page.getByRole('link', { name: 'Review Queue' }));
       await step(page, 'The re-application is back in the queue');
@@ -233,7 +246,7 @@ test('record connect-doctor video', async ({ browser }) => {
 });
 
 test('record admin video', async ({ browser }) => {
-  clips.admin = await record(browser, 'admin', async (page) => {
+  clips.admin = await recordAdmin(browser, 'admin', async (page) => {
     await login(page, ADMIN_PHONE, 'Admin');
     // Doctor accounts
     await click(page, page.getByRole('link', { name: 'Doctor Accounts' }));
@@ -340,8 +353,17 @@ test('record patient video, part 1 (submit)', async ({ browser }) => {
     await caption(page, '');
   });
 });
-test('record doctor video', async () => {
-  clips.doctor = await record(pdfBrowser, 'doctor', async (page) => {
+/** Phone widths open reports in a new tab (ReportViewer); open it, let it load, close it. */
+async function openReportOnPhone(page: Page, button: Locator): Promise<void> {
+  const popupPromise = page.waitForEvent('popup');
+  await click(page, button);
+  const popup = await popupPromise;
+  await popup.waitForLoadState('load', { timeout: 3000 }).catch(() => undefined);
+  await page.waitForTimeout(1500);
+  await popup.close();
+}
+test('record doctor video', async ({ browser }) => {
+  clips.doctor = await record(browser, 'doctor', async (page) => {
     await login(page, DOCTOR_PHONE, 'Doctor');
     await step(page, 'Dashboard: assigned patients and their flowchart');
     await click(page, page.getByRole('button', { name: new RegExp(patientName) }));
@@ -355,10 +377,8 @@ test('record doctor video', async () => {
     const viewReport = page.getByRole('button', { name: 'View lab-report.pdf' });
     await expect(viewReport).toBeVisible({ timeout: 45_000 });
     await step(page, 'The patient\u2019s uploaded lab report, scanned and safe to open', 2500);
-    await click(page, viewReport);
-    await expect(page.getByTitle('Lab report: lab-report.pdf')).toBeVisible();
-    await page.getByTitle('Lab report: lab-report.pdf').scrollIntoViewIfNeeded();
-    await step(page, 'The PDF opens right in the app, no download needed', 4500);
+    await openReportOnPhone(page, viewReport);
+    await step(page, 'On a phone the PDF opens in the browser\u2019s own viewer (new tab)', 3500);
     await page.getByRole('heading', { name: /Update Post-Op Orders/ }).scrollIntoViewIfNeeded();
     await caption(page, 'Adjust a dose, record the reason, and write a reply');
     await type(page, page.getByLabel('Prednisolone'), '7.5');
@@ -384,8 +404,8 @@ test('record doctor video', async () => {
     await caption(page, '');
   });
 });
-test('record patient video, part 2 (response)', async () => {
-  clips.patientB = await record(pdfBrowser, 'patient-b', async (page) => {
+test('record patient video, part 2 (response)', async ({ browser }) => {
+  clips.patientB = await record(browser, 'patient-b', async (page) => {
     await login(page, patientPhone, 'Patient');
     await click(page, page.getByRole('button', { name: /^Notifications/ }));
     await step(page, 'Notification: the doctor responded (no clinical details in the alert)', 3000);
@@ -397,10 +417,8 @@ test('record patient video, part 2 (response)', async () => {
     await step(page, 'Doctor\u2019s response and the dose change (Prednisolone 5 to 7.5 mg)', 4500);
     const viewOwn = page.getByRole('button', { name: 'View lab-report.pdf' });
     await expect(viewOwn).toBeVisible({ timeout: 45_000 });
-    await click(page, viewOwn);
-    await expect(page.getByTitle('Lab report: lab-report.pdf')).toBeVisible();
-    await page.getByTitle('Lab report: lab-report.pdf').scrollIntoViewIfNeeded();
-    await step(page, 'The patient opens their own uploaded report in the in-app viewer', 4500);
+    await openReportOnPhone(page, viewOwn);
+    await step(page, 'The patient opens their own uploaded report (new tab on a phone)', 3500);
     await page.getByRole('button', { name: 'Open Chat' }).scrollIntoViewIfNeeded();
     await click(page, page.getByRole('button', { name: 'Open Chat' }));
     await expect(page.getByLabel('Messages')).toContainText('I changed your Prednisolone dose');
@@ -418,6 +436,7 @@ test('record patient video, part 2 (response)', async () => {
 test('publish videos', () => {
   const out = [
     ...publish('self-onboarding', onboardingClips),
+    ...publish('self-onboarding-admin', onboardingAdminClips),
     ...publish('connect-doctor', connectClips),
     ...publish('admin', [clips.admin]),
     ...publish('patient', [clips.patientA, clips.patientB]),

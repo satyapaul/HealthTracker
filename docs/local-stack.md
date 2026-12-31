@@ -133,22 +133,33 @@ approval and seeing a connected patient; reject with a reason, edit and re-apply
 npm run demo:videos
 ```
 
-Records five standalone videos into `demo-videos/` (phone form factor: Playwright `devices['iPhone 13']`,
-390x844 CSS px, touch, video size = viewport; on-screen captions) from the
-real UI with Playwright video, using the same stack setup as the e2e suite (port 8099,
-`OTP_SEND_MAX_PER_HOUR=1000`, `SIGNUP_MAX_PER_HOUR=1000`). Sources are `e2e/demo/`; the
-regression suite is unaffected. Phones and names are fresh per run. Existing users use the plain
-Sign in screen (no role choice); new accounts use Create account, then `Sign up as Patient` or
-`Sign up as Doctor`. Check the output size with
-`ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=p=0 demo-videos/<name>.mp4`,
-which should print `390,844`.
+Records six standalone videos into `demo-videos/` from the real UI with Playwright video,
+using the same stack setup as the e2e suite (port 8099, `OTP_SEND_MAX_PER_HOUR=1000`,
+`SIGNUP_MAX_PER_HOUR=1000`). Sources are `e2e/demo/`; the regression suite is unaffected.
+Phones and names are fresh per run. Existing users use the plain Sign in screen (no role
+choice); new accounts use Create account, then `Sign up as Patient` or `Sign up as Doctor`.
 
-- `self-onboarding`: patient and doctor sign up (pending state), the admin approves both and
-  rejects a third applicant with a reason, the applicant sees the reason, corrects and re-applies,
-  the admin approves.
+Form factors:
+
+- Patient and doctor clips use the phone form factor: Playwright `devices['iPhone 13']`
+  (390x664 CSS viewport, DPR 3, `isMobile`, `hasTouch`; video size = viewport).
+- The admin console is website-only, so admin clips record in a 1280x800 desktop window. That is
+  why the self-onboarding journey is split: `self-onboarding.mp4` (phone: applicants sign up,
+  the rejected applicant re-applies) and `self-onboarding-admin.mp4` (desktop: the admin reviews).
+
+Check the output size with
+`ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=p=0 demo-videos/<name>.mp4`
+(no host ffmpeg? use
+`docker run --rm -v "$PWD/demo-videos:/v:ro" --entrypoint ffprobe linuxserver/ffmpeg -v error -select_streams v:0 -show_entries stream=width,height -of csv=p=0 /v/<name>.mp4`).
+Phone videos print `390,664`; `admin.mp4` and `self-onboarding-admin.mp4` print `1280,800`.
+
+- `self-onboarding` (phone): patient and doctor sign up (pending state); the rejected applicant
+  sees the reason, corrects and re-applies.
+- `self-onboarding-admin` (desktop): the admin approves the patient and doctor, rejects a third
+  applicant with a reason, then approves the re-application.
 - `connect-doctor`: the approved patient searches the approved doctor by name and connects;
   the doctor (now active) sees the patient.
-- `admin`: doctor accounts, hospital registry (adds a hospital, deactivate/activate), admin-led
+- `admin` (desktop): doctor accounts, hospital registry (adds a hospital, deactivate/activate), admin-led
   patient onboarding.
 - `patient`: the onboarded patient submits a follow-up with a PDF lab report and chats, then
   (after the doctor video's review) sees the notification, response and dose change, opens their
@@ -156,10 +167,48 @@ which should print `390,844`.
 - `doctor`: dashboard, notification, Post-Op Orders, opens the PDF in the viewer, adjusts a dose
   with a reason, replies, chats.
 
-Videos made of several sessions are clips joined at the end. Clips that open a PDF run in full
-Chromium (the headless shell has no PDF viewer); on macOS the recorder holds a `caffeinate -d`
-assertion because full Chromium stalls when the display sleeps. Output is H.264 MP4 when an
+Videos made of several sessions are clips joined at the end. At phone width the report viewer
+opens PDFs in a new tab, so the clips show that tab opening rather than an embedded viewer; all
+clips run in the headless shell. On macOS the recorder holds a `caffeinate -d` assertion because
+Chromium stalls when the display sleeps. Captions sit at the bottom, just above any fixed bottom
+bar, and the cursor centres each target so captions do not cover it. Output is H.264 MP4 when an
 encoder is found: `FFMPEG=/path/to/ffmpeg`, `ffmpeg` on PATH, or the `linuxserver/ffmpeg`
 Docker image if pulled (override with `FFMPEG_DOCKER_IMAGE`). Without one, single-clip videos
 are WebM and multi-clip videos are `<name>-1.webm`, `<name>-2.webm`, ... `demo-videos/` is
 git-ignored.
+
+### Recording on a clean dataset
+
+The admin review queue lists every pending applicant in the database, so recording against a DB
+used by earlier runs shows their leftover applicants. Record against a fresh database on the
+same Postgres instead (here `postopcare_demo`; the example uses a container named
+`postopcare-postgres` with the local superuser `postopcare_master`):
+
+```sh
+# 1. Fresh database (drop it first to re-record from scratch).
+docker exec postopcare-postgres psql -U postopcare_master -d postgres \
+  -c 'DROP DATABASE IF EXISTS postopcare_demo' -c 'CREATE DATABASE postopcare_demo'
+
+# 2. Apply all migrations to it (same flyway command, URL pointed at the new DB).
+NET=$(docker inspect postopcare-postgres --format '{{range $k,$v := .NetworkSettings.Networks}}{{$k}}{{end}}')
+docker run --rm --network "$NET" \
+  -v "$PWD/db/sql:/flyway/sql:ro" -v "$PWD/db/flyway.conf:/flyway/conf/flyway.conf:ro" \
+  -e FLYWAY_URL=jdbc:postgresql://postopcare-postgres:5432/postopcare_demo \
+  -e FLYWAY_USER=postopcare_master -e FLYWAY_PASSWORD=local-dev-only \
+  flyway/flyway:10 -configFiles=/flyway/conf/flyway.conf migrate
+
+# 3. Record with the stack pointed at it (seed runs on start).
+DATABASE_URL=postgres://postopcare_app:local-dev-only@localhost:5432/postopcare_demo \
+PG_ADMIN_URL=postgres://postopcare_master:local-dev-only@localhost:5432/postopcare_demo \
+  npm run demo:videos
+```
+
+App role access needs no extra step. Roles are cluster-wide in PostgreSQL, so `postopcare_app`
+(created by V2, given a login once per cluster by `db/local/app-login.sql`) already exists and
+can log in. The per-database grants come from the migrations themselves: `db/flyway.conf` sets
+the `${app_db_role}` placeholder to `postopcare_app`, and every migration's GRANT/REVOKE runs
+against the new database. Only on a brand-new Postgres cluster do you run
+`db/local/app-login.sql` once (as the superuser) after migrating. Check with
+`docker exec postopcare-postgres psql -U postopcare_master -d postopcare_demo -c "select rolcanlogin from pg_roles where rolname='postopcare_app'"`
+(expect `t`). Do not use `npm run db:*` or docker-compose against a Postgres container that
+belongs to another compose project. The database persists after the run; drop it when done.
