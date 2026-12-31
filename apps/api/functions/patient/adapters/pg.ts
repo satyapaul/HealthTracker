@@ -282,16 +282,25 @@ class PgPatientRepository implements PatientRepository {
   async listCareTeam(patientId: string): Promise<CareTeamMember[]> {
     if (!isUuid(patientId)) return [];
     const { rows } = await guarded(() =>
-      this.client.query<{ user_id: string; is_primary: boolean }>(
-        `SELECT c.user_id,
-                (c.user_id = (SELECT p.primary_doctor_id FROM patients p WHERE p.id = $1)) AS is_primary
-           FROM care_team_user_ids($1::uuid) c
-          WHERE c.role = 'doctor'
-          ORDER BY is_primary DESC, c.user_id`,
+      this.client.query<{
+        doctor_id: string;
+        display_name: string;
+        is_primary: boolean;
+        hospital_id: string | null;
+        hospital_name: string | null;
+      }>(
+        `SELECT doctor_id, display_name, is_primary, hospital_id, hospital_name
+           FROM care_team_doctors($1::uuid)`,
         [patientId]
       )
     );
-    return rows.map((r) => ({ doctorId: r.user_id, isPrimary: r.is_primary === true }));
+    return rows.map((r) => ({
+      doctorId: r.doctor_id,
+      displayName: r.display_name,
+      isPrimary: r.is_primary === true,
+      hospitalId: r.hospital_id,
+      hospitalName: r.hospital_name,
+    }));
   }
 }
 

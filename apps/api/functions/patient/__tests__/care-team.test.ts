@@ -21,7 +21,15 @@ function req(path: string): PatientRequest {
 function parse(body: string) {
   return JSON.parse(body) as {
     success: boolean;
-    data: { doctors: { doctorId: string; isPrimary: boolean }[] } | null;
+    data: {
+      doctors: {
+        doctorId: string;
+        displayName: string;
+        isPrimary: boolean;
+        hospitalId: string | null;
+        hospitalName: string | null;
+      }[];
+    } | null;
     error: { code: string } | null;
   };
 }
@@ -40,6 +48,16 @@ async function seed() {
     await b.db.createPatient({ id, name: id, maxId: `MAX-${id}`, primaryDoctorId: primary });
   }
   b.db.assign('doc-assigned', 'pa');
+  b.db.doctorDirectory.set('doc-primary', {
+    displayName: 'Dr Primary',
+    hospitalId: 'h1',
+    hospitalName: 'City Hospital',
+  });
+  b.db.doctorDirectory.set('doc-assigned', {
+    displayName: 'Dr Assigned',
+    hospitalId: null,
+    hospitalName: null,
+  });
   return b;
 }
 
@@ -50,15 +68,35 @@ describe('GET /patients/{id}/care-team', () => {
     const body = parse(res.body);
     expect(res.statusCode).toBe(200);
     expect(body.data?.doctors).toEqual([
-      { doctorId: 'doc-primary', isPrimary: true },
-      { doctorId: 'doc-assigned', isPrimary: false },
+      {
+        doctorId: 'doc-primary',
+        displayName: 'Dr Primary',
+        isPrimary: true,
+        hospitalId: 'h1',
+        hospitalName: 'City Hospital',
+      },
+      {
+        doctorId: 'doc-assigned',
+        displayName: 'Dr Assigned',
+        isPrimary: false,
+        hospitalId: null,
+        hospitalName: null,
+      },
     ]);
   });
 
   it('returns the team to an admin', async () => {
     const { deps } = await seed();
     const res = await route(deps, { ...req('/patients/pb/care-team'), principal: admin });
-    expect(parse(res.body).data?.doctors).toEqual([{ doctorId: 'doc-other', isPrimary: true }]);
+    expect(parse(res.body).data?.doctors).toEqual([
+      {
+        doctorId: 'doc-other',
+        displayName: 'doc-other',
+        isPrimary: true,
+        hospitalId: null,
+        hospitalName: null,
+      },
+    ]);
   });
 
   it("denies another patient's care team (404, no existence leak)", async () => {

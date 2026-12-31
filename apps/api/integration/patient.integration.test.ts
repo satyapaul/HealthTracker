@@ -6,7 +6,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { assertNotPrivileged, type Pool } from '@postopcare/common';
+import { assertNotPrivileged, withRlsTransaction, type Pool } from '@postopcare/common';
 import { handlerWithDeps } from '../functions/patient';
 import { makePgPatientDbPort } from '../functions/patient/adapters/pg';
 import { VIRTUAL_HOSPITAL_ID, makeAdminPool, makeAppPool, rows } from './db';
@@ -555,13 +555,27 @@ describe('GET /patients/{id}/care-team', () => {
   beforeAll(async () => {
     // care_team_user_ids returns active accounts only.
     await admin.query(`UPDATE users SET status = 'active' WHERE id = $1`, [id.doctor1]);
+    await admin.query(
+      `INSERT INTO hospital_doctor_affiliations (doctor_id, hospital_id, is_primary, status, granted_by)
+       VALUES ($1,$2,TRUE,'active','00000000-0000-0000-0000-000000000001')`,
+      [id.doctor1, id.hospital]
+    );
   });
   it('returns the primary doctor to the patient, the assigned doctor, and admin', async () => {
     const patientView = await call('GET', `/patients/${id.patientA}/care-team`, as.patientA());
     expect(patientView.status).toBe(200);
-    expect(patientView.json.data.doctors).toEqual([{ doctorId: id.doctor1, isPrimary: true }]);
+    expect(patientView.json.data.doctors).toEqual([
+      {
+        doctorId: id.doctor1,
+        displayName: 'IT Doctor 1',
+        isPrimary: true,
+        hospitalId: id.hospital,
+        hospitalName: 'IT Hospital One',
+      },
+    ]);
     const doctorView = await call('GET', `/patients/${id.patientA}/care-team`, as.doctor1());
-    expect(doctorView.json.data.doctors).toEqual([{ doctorId: id.doctor1, isPrimary: true }]);
+    expect(doctorView.json.data.doctors).toHaveLength(1);
+    expect(doctorView.json.data.doctors[0].displayName).toBe('IT Doctor 1');
     const adminView = await call('GET', `/patients/${id.patientA}/care-team`, as.admin());
     expect(adminView.status).toBe(200);
   });
@@ -574,5 +588,57 @@ describe('GET /patients/{id}/care-team', () => {
     expect(otherPatient.status).toBe(404);
     const unassigned = await call('GET', `/patients/${id.patientA}/care-team`, as.doctor2());
     expect(unassigned.status).toBe(404);
+  });
+});
+describe('V35 care_team_doctors (definer function)', () => {
+  const callFn = (userId: string, role: string, patientId: string | null, target: string) =>
+    withRlsTransaction(app, { userId, role: role as 'doctor', patientId }, (c) =>
+      c.query('SELECT * FROM care_team_doctors($1)', [target])
+    );
+  it('refuses a doctor who is not on the care team with 42501', async () => {
+    await expect(callFn(id.doctor2, 'doctor', null, id.patientA)).rejects.toMatchObject({
+      code: '42501',
+    });
+  });
+  it("refuses another patient's session with 42501", async () => {
+    await expect(
+      callFn(id.patientUserB, 'patient', id.patientB, id.patientA)
+    ).rejects.toMatchObject({ code: '42501' });
+  });
+  it('lets a care-team doctor read the names but a doctor still cannot SELECT other users', async () => {
+    const res = await callFn(id.doctor1, 'doctor', null, id.patientA);
+    expect(res.rows.map((r) => r.display_name)).toEqual(['IT Doctor 1']);
+    const direct = await withRlsTransaction(
+      app,
+      { userId: id.doctor2, role: 'doctor', patientId: null },
+      (c) => c.query('SELECT display_name FROM users WHERE id = $1', [id.doctor1])
+    );
+    expect(direct.rows).toEqual([]);
+  });
+});
+describe('date validation at the API boundary', () => {
+  it.each([
+    ['year 40210', '40210-02-20'],
+    ['a future date', '2099-01-01'],
+  ])('POST /patients rejects dateOfOperation with %s (400, nothing stored)', async (_n, date) => {
+    const maxId = `IT-D-${run}-${date}`;
+    const r = await call('POST', '/patients', as.admin(), {
+      ...fullChart(maxId),
+      dateOfOperation: date,
+    });
+    expect(r.status).toBe(400);
+    expect(r.json.error.code).toBe('VALIDATION_ERROR');
+    expect(r.json.error.details.field).toBe('dateOfOperation');
+    expect(await rows(admin, 'SELECT 1 FROM patients WHERE max_id = $1', [maxId])).toEqual([]);
+  });
+  it('V37: the database also rejects an out-of-range date and age (backstop)', async () => {
+    await expect(
+      admin.query(`UPDATE patients SET date_of_operation = '5000-01-01' WHERE id = $1`, [
+        id.patientB,
+      ])
+    ).rejects.toMatchObject({ code: '23514' });
+    await expect(
+      admin.query('UPDATE patients SET age_years = 200 WHERE id = $1', [id.patientB])
+    ).rejects.toMatchObject({ code: '23514' });
   });
 });
