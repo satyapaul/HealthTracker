@@ -34,7 +34,7 @@ creates the numbers above. The Virtual Hospital comes from migration V8.
 ## Operate
 
 - Redeploy after code changes: `npm run aws-demo:deploy` (builds arm64 images, pushes to ECR,
-  runs `/opt/postopcare/redeploy.sh <sha>` over SSM Run Command: migrate, seed, restart app).
+  runs `/opt/postopcare/redeploy.sh <sha>` over SSM Run Command: migrate, dbinit, seed, restart app).
 - Stop / start: `npm run aws-demo:stop`, `npm run aws-demo:start`. Data survives (EBS) and the
   Elastic IP, hence the URL, is kept.
 - Logs: SSM Session Manager or Run Command, then `docker logs` on the instance. No SSH port is open.

@@ -156,8 +156,8 @@ development guidance → HLD → LLD**.
   development plan: how work is broken into packages, the validation/gating
   approach, and current build status.
 - [`docs/local-stack.md`](./docs/local-stack.md) — run the real stack locally
-- [`docs/aws-demo.md`](./docs/aws-demo.md) — AWS stakeholder demo (access, redeploy, teardown, cost)
   (PostgreSQL + Redis, seeded accounts, `npm run stack`).
+- [`docs/aws-demo.md`](./docs/aws-demo.md) — AWS stakeholder demo (access, redeploy, teardown, cost)
 - [`DEMO.md`](./DEMO.md) — run the single-process CX demo locally or deploy it
   (Render), with the demo sign-in credentials.
 - [`docs/deploy-runbook.md`](./docs/deploy-runbook.md) — bringing the real AWS
