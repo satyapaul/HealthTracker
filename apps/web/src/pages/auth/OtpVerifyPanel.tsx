@@ -8,7 +8,7 @@ export interface OtpVerifyPanelProps {
   challengeId: string;
   /** Masked/partial phone shown back to the user. */
   phoneHint: string;
-  /** Role chosen on the welcome screen; only used when the number is new. */
+  /** Role chosen in Create account mode; undefined for plain sign-in. */
   signupRole?: 'patient' | 'doctor';
   onBack: () => void;
   onVerified: () => void;
@@ -18,7 +18,7 @@ export interface OtpVerifyPanelProps {
 export function OtpVerifyPanel({
   challengeId,
   phoneHint,
-  signupRole = 'patient',
+  signupRole,
   onBack,
   onVerified,
 }: OtpVerifyPanelProps) {

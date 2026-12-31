@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 /**
  * Self-onboarding end-to-end journeys against the real stack (Postgres RLS +
  * Redis, no AWS). A: patient signs up, is approved, finds and connects to the
@@ -18,13 +18,19 @@ const phones = {
   b: `96${suffix}`,
   doc: `95${suffix}`,
   c: `94${suffix}`,
+  vp: `93${suffix}`,
+  vd: `92${suffix}`,
 };
 const names = {
   a: `E2E Applicant A ${suffix}`,
   b: `E2E Applicant B ${suffix}`,
   c: `E2E Applicant C ${suffix}`,
   doc: `Dr E2E Signup ${suffix}`,
+  vp: `E2E Virtual Patient ${suffix}`,
+  vd: `Dr E2E Virtual ${suffix}`,
 };
+const VIRTUAL_LABEL = 'Virtual / Remote Consultation (no physical hospital)';
+const VIRTUAL_ID = '00000000-0000-0000-0000-000000000000';
 const today = new Date().toISOString().slice(0, 10);
 const rejectReason = `Please correct the operation date ${suffix}`;
 
@@ -39,7 +45,10 @@ async function verify(page: Page) {
 /** First login of a new phone, with the sign-up role chosen in the UI. */
 async function signUp(page: Page, phone: string, role: 'patient' | 'doctor') {
   await requestOtp(page, phone);
-  await page.getByLabel(role === 'patient' ? 'I am a patient' : 'I am a doctor').check();
+  await page.getByRole('button', { name: 'Create account' }).click();
+  await page
+    .getByRole('button', { name: role === 'patient' ? 'Sign up as Patient' : 'Sign up as Doctor' })
+    .click();
   await page.getByRole('button', { name: 'Send OTP' }).click();
   await verify(page);
   await page.waitForURL(/#\/application/);
@@ -66,7 +75,17 @@ async function sessionToken(page: Page): Promise<string> {
   expect(token).not.toBe('');
   return token;
 }
-async function fillPatientProfile(page: Page, name: string, maxId: string) {
+/** Pick a hospital option: the pinned Virtual Hospital, or the first physical one. */
+async function pickHospital(page: Page, select: Locator, virtual: boolean) {
+  await expect(select.locator('option')).not.toHaveCount(1);
+  if (virtual) {
+    await expect(select.locator('option').nth(1)).toHaveText(VIRTUAL_LABEL);
+    await select.selectOption({ label: VIRTUAL_LABEL });
+  } else {
+    await select.selectOption({ index: 2 });
+  }
+}
+async function fillPatientProfile(page: Page, name: string, maxId: string, virtual = false) {
   await page.getByLabel('Full name').fill(name);
   await page.getByLabel('Age (years)').fill('41');
   await page.getByLabel('MAX ID').fill(maxId);
@@ -74,14 +93,20 @@ async function fillPatientProfile(page: Page, name: string, maxId: string) {
   await page.getByLabel('Diagnosis').fill('Liver transplant');
   await page.getByLabel('Histopathology').fill('Cirrhosis');
   await page.getByLabel('Anastomosis type').fill('Duct to duct');
-  await page.getByLabel('Hospital of operation').selectOption({ index: 1 });
+  await pickHospital(page, page.getByLabel('Hospital of operation'), virtual);
   await page.getByRole('button', { name: 'Save details' }).click();
   await expect(page.getByRole('status')).toContainText('Your details were saved');
 }
-async function patientSignUpWithProfile(page: Page, phone: string, name: string, tag: string) {
+async function patientSignUpWithProfile(
+  page: Page,
+  phone: string,
+  name: string,
+  tag: string,
+  virtual = false
+) {
   await signUp(page, phone, 'patient');
   await expect(page.getByText('Your application is under review')).toBeVisible();
-  await fillPatientProfile(page, name, `E2E-S-${tag}-${run}`);
+  await fillPatientProfile(page, name, `E2E-S-${tag}-${run}`, virtual);
 }
 /** Admin console: open the queue and return the card of one applicant. */
 async function openReviewCard(page: Page, name: string, tab: 'Pending' | 'Rejected' = 'Pending') {
@@ -149,7 +174,7 @@ test('A3: patient finds the seeded doctor, connects and submits a row', async ({
 test('B1: doctor signs up and submits an application', async ({ page }) => {
   await signUp(page, phones.doc, 'doctor');
   await page.getByLabel('Display name').fill(names.doc);
-  await page.locator('select').selectOption({ index: 1 });
+  await pickHospital(page, page.locator('select'), false);
   await page.getByLabel('Role at hospital').fill('Transplant hepatologist');
   await page.getByRole('button', { name: 'Save details' }).click();
   await expect(page.getByRole('status')).toContainText('Your details were saved');
@@ -206,4 +231,75 @@ test('C: reject with a reason, applicant edits and re-applies, admin approves', 
   await admin.close();
 
   await login(page, phones.c, /#\/app/);
+});
+test('D1: sign-in screen has no role choice; Sign up as Doctor makes a doctor', async ({
+  page,
+  request,
+}) => {
+  await page.goto('/#/welcome');
+  await expect(page.getByRole('radio')).toHaveCount(0);
+  await expect(page.getByText(/I am a (patient|doctor)/)).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /Sign up as/ })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Create account' }).click();
+  await expect(page.getByRole('button', { name: 'Sign up as Patient' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Sign up as Doctor' })).toBeVisible();
+  // Virtual Hospital doctor signs up.
+  await signUp(page, phones.vd, 'doctor');
+  const me = await request.get('/auth/me', {
+    headers: { Authorization: `Bearer ${await sessionToken(page)}` },
+  });
+  expect((await me.json()).data.role).toBe('doctor');
+  await page.getByLabel('Display name').fill(names.vd);
+  await pickHospital(page, page.locator('select'), true);
+  await page.getByRole('button', { name: 'Save details' }).click();
+  await expect(page.getByRole('status')).toContainText('Your details were saved');
+});
+test('D2: Virtual Hospital patient signs up; admin approves patient and doctor', async ({
+  page,
+  browser,
+}) => {
+  await patientSignUpWithProfile(page, phones.vp, names.vp, 'V', true);
+  const admin = await browser.newPage();
+  await login(admin, ADMIN_PHONE, /#\/admin/);
+  const card = await openReviewCard(admin, names.vd);
+  await expect(card.getByText('Virtual', { exact: true })).toBeVisible();
+  await card.getByRole('button', { name: 'Approve' }).click();
+  await expect(admin.getByText(names.vd)).toHaveCount(0);
+  await adminApprove(admin, names.vp);
+  await admin.close();
+});
+test('D3: patient finds the Virtual doctor, chats before any review, submits a row', async ({
+  page,
+  request,
+}) => {
+  await login(page, phones.vp, /#\/app/);
+  await page.goto('/#/app/find-doctor');
+  await page.getByLabel("Doctor's name").fill(names.vd);
+  await page.getByRole('button', { name: 'Search' }).click();
+  await page.getByRole('button', { name: 'Connect' }).first().click();
+  await expect(page.getByRole('status')).toContainText('You are connected to your doctor');
+  const note = `Hello doctor ${suffix}`;
+  await page.goto('/#/app/chat');
+  await page.getByLabel('Message', { exact: true }).fill(note);
+  await page.getByRole('button', { name: 'Send' }).click();
+  await expect(page.getByLabel('Messages').getByText(note)).toBeVisible();
+  await page.goto('/#/app/care-team');
+  await expect(page.getByText(names.vd)).toBeVisible();
+  const headers = { Authorization: `Bearer ${await sessionToken(page)}` };
+  const draft = await request.post('/followup/rows', {
+    headers,
+    data: {
+      ppDate: today,
+      engagementHospitalId: VIRTUAL_ID,
+      labValues: { hb: 11.8 },
+      drugLevels: { tac_level: 6.1 },
+      patientReportedDoses: { pred: '5' },
+      weightKg: 70,
+    },
+  });
+  expect(draft.ok()).toBeTruthy();
+  const rowId = (await draft.json()).data.id;
+  const submit = await request.put(`/followup/rows/${rowId}/submit`, { headers });
+  expect(submit.ok()).toBeTruthy();
+  expect((await submit.json()).data.status).toBe('pending');
 });

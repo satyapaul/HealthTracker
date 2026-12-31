@@ -47,4 +47,17 @@ describe('WelcomePage', () => {
     // No network call made for an invalid number.
     expect(fetchMock).not.toHaveBeenCalled();
   });
+  it('has no role choice on the sign-in screen', () => {
+    renderWelcome();
+    expect(screen.queryByRole('radio')).not.toBeInTheDocument();
+    expect(screen.queryByText(/I am a (patient|doctor)/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Sign up as/i })).not.toBeInTheDocument();
+  });
+  it('shows Sign up as Patient / Doctor only in Create account mode', async () => {
+    const user = userEvent.setup();
+    renderWelcome();
+    await user.click(screen.getByRole('button', { name: 'Create account' }));
+    expect(screen.getByRole('button', { name: 'Sign up as Patient' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Sign up as Doctor' })).toBeInTheDocument();
+  });
 });

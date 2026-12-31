@@ -17,13 +17,19 @@ import { OtpVerifyPanel } from './OtpVerifyPanel';
 export function WelcomePage() {
   const navigate = useNavigate();
   const [phone, setPhone] = useState('');
-  const [signupRole, setSignupRole] = useState<'patient' | 'doctor'>('patient');
+  // null = plain sign-in (no role sent); 'patient' | 'doctor' = Create account mode.
+  const [signupRole, setSignupRole] = useState<'patient' | 'doctor' | null>(null);
+  const [mode, setMode] = useState<'signin' | 'signup'>('signin');
   const [challengeId, setChallengeId] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const onSendOtp = async () => {
     setError(null);
+    if (mode === 'signup' && !signupRole) {
+      setError('Choose Sign up as Patient or Sign up as Doctor.');
+      return;
+    }
     const digits = phone.replace(/\D/g, '');
     if (digits.length < 10) {
       setError('Enter a valid mobile number.');
@@ -51,7 +57,7 @@ export function WelcomePage() {
       <OtpVerifyPanel
         challengeId={challengeId}
         phoneHint={`+91 ${phone}`}
-        signupRole={signupRole}
+        signupRole={mode === 'signup' ? (signupRole ?? 'patient') : undefined}
         onBack={() => setChallengeId(null)}
         onVerified={() => {
           // Route to the signed-in user's portal based on the resolved role.
@@ -129,25 +135,48 @@ export function WelcomePage() {
           error={error ?? undefined}
         />
 
-        <fieldset
-          style={{ border: 'none', padding: 0, margin: '20px 0 0', display: 'flex', gap: '20px' }}
+        <div
+          role="group"
+          aria-label="Sign in or create account"
+          style={{ display: 'flex', gap: '8px', marginTop: '20px' }}
         >
-          <legend style={{ fontWeight: 600, fontSize: '15px', marginBottom: '8px' }}>
-            New here? Sign up as
-          </legend>
-          {(['patient', 'doctor'] as const).map((r) => (
-            <label key={r} style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <input
-                type="radio"
-                name="signupRole"
-                value={r}
-                checked={signupRole === r}
-                onChange={() => setSignupRole(r)}
-              />
-              {r === 'patient' ? 'I am a patient' : 'I am a doctor'}
-            </label>
-          ))}
-        </fieldset>
+          <Button
+            variant={mode === 'signin' ? 'primary' : 'secondary'}
+            aria-pressed={mode === 'signin'}
+            onClick={() => setMode('signin')}
+          >
+            Sign in
+          </Button>
+          <Button
+            variant={mode === 'signup' ? 'primary' : 'secondary'}
+            aria-pressed={mode === 'signup'}
+            onClick={() => setMode('signup')}
+          >
+            Create account
+          </Button>
+        </div>
+        {mode === 'signup' && (
+          <div
+            role="group"
+            aria-label="Account type"
+            style={{ display: 'flex', gap: '8px', marginTop: '12px' }}
+          >
+            <Button
+              variant={signupRole === 'patient' ? 'primary' : 'secondary'}
+              aria-pressed={signupRole === 'patient'}
+              onClick={() => setSignupRole('patient')}
+            >
+              Sign up as Patient
+            </Button>
+            <Button
+              variant={signupRole === 'doctor' ? 'primary' : 'secondary'}
+              aria-pressed={signupRole === 'doctor'}
+              onClick={() => setSignupRole('doctor')}
+            >
+              Sign up as Doctor
+            </Button>
+          </div>
+        )}
         <div style={{ flex: 1 }} />
 
         <Button

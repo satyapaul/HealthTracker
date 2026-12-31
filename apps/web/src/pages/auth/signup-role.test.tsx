@@ -25,33 +25,45 @@ function stubAuth(status: string, role = 'patient') {
   });
 }
 
-async function signIn(pickDoctor: boolean) {
+async function run(mode: 'signin' | 'patient' | 'doctor') {
   const user = userEvent.setup();
   render(
     <MemoryRouter>
       <WelcomePage />
     </MemoryRouter>
   );
-  expect(screen.getByLabelText('I am a patient')).toBeChecked();
-  if (pickDoctor) await user.click(screen.getByLabelText('I am a doctor'));
+  expect(screen.queryByLabelText('I am a patient')).not.toBeInTheDocument();
+  if (mode !== 'signin') {
+    await user.click(screen.getByRole('button', { name: 'Create account' }));
+    await user.click(
+      screen.getByRole('button', {
+        name: mode === 'doctor' ? 'Sign up as Doctor' : 'Sign up as Patient',
+      })
+    );
+  }
   await user.type(screen.getByLabelText('Enter Mobile Number'), '9999900011');
   await user.click(screen.getByRole('button', { name: /Send OTP/i }));
   await user.type(await screen.findByLabelText(/Verification code/i), '424242');
   await user.click(screen.getByRole('button', { name: /Verify & Continue/i }));
 }
-
-describe('sign-up role choice', () => {
-  it('defaults to patient and sends signupRole on verify', async () => {
+describe('sign-in vs sign-up role', () => {
+  it('plain sign-in sends no signupRole', async () => {
+    const { calls } = stubAuth('active');
+    await run('signin');
+    await waitFor(() => expect(calls.some((c) => c.url === '/auth/me')).toBe(true));
+    const verify = calls.find((c) => c.url === '/auth/otp/verify')!;
+    expect(verify.body).not.toHaveProperty('signupRole');
+  });
+  it('Sign up as Patient sends signupRole patient', async () => {
     const { calls } = stubAuth('pending_review');
-    await signIn(false);
+    await run('patient');
     await waitFor(() => expect(calls.some((c) => c.url === '/auth/me')).toBe(true));
     const verify = calls.find((c) => c.url === '/auth/otp/verify')!;
     expect(verify.body).toMatchObject({ signupRole: 'patient' });
   });
-
-  it('sends doctor when chosen and stores the pending hint', async () => {
+  it('Sign up as Doctor sends signupRole doctor and stores the pending hint', async () => {
     const { calls } = stubAuth('pending_review', 'doctor');
-    await signIn(true);
+    await run('doctor');
     await waitFor(() => expect(getSession()?.accountStatus).toBe('pending_review'));
     const verify = calls.find((c) => c.url === '/auth/otp/verify')!;
     expect(verify.body).toMatchObject({ signupRole: 'doctor' });
