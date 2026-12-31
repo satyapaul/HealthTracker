@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { Card } from '../../ui';
 import { useSession } from '../../auth/useSession';
 import { chatApi } from '../../api/endpoints';
@@ -12,6 +13,7 @@ export function ChatPage() {
   const viewerRole = session?.role === 'caregiver' ? 'caregiver' : 'patient';
   const [threadId, setThreadId] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
+  const [needsDoctor, setNeedsDoctor] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -22,9 +24,23 @@ export function ChatPage() {
     let active = true;
     chatApi
       .listThreads(patientId)
-      .then((r) => {
-        if (!active) return;
-        setThreadId(r.threads.find((t) => t.threadType === 'patient_care_team')?.id ?? null);
+      .then(async (r) => {
+        const existing = r.threads.find((t) => t.threadType === 'patient_care_team')?.id;
+        if (existing) {
+          if (active) setThreadId(existing);
+          return;
+        }
+        // No thread yet: create it on demand. A 409 means no doctor is connected yet.
+        try {
+          const created = await chatApi.ensureCareTeamThread(patientId);
+          if (active) setThreadId(created.thread.id);
+        } catch (err) {
+          if (err instanceof ApiError && err.status === 409) {
+            if (active) setNeedsDoctor(true);
+            return;
+          }
+          throw err;
+        }
       })
       .catch((err) => {
         if (active) setError(err instanceof ApiError ? err.message : 'Could not load chat.');
@@ -43,11 +59,14 @@ export function ChatPage() {
           <p role="alert">{error}</p>
         </Card>
       )}
-      {loaded && !error && !threadId && (
+      {loaded && !error && !threadId && needsDoctor && (
         <Card>
           <p style={{ color: 'var(--color-text-muted)' }}>
-            Your conversation with the care team starts after your first follow-up is reviewed.
+            Find your doctor to start a conversation with your care team.
           </p>
+          <Link to="/app/find-doctor" style={{ color: 'var(--color-primary)', fontWeight: 600 }}>
+            Find your doctor
+          </Link>
         </Card>
       )}
       {threadId && <ChatThread threadId={threadId} viewerRole={viewerRole} />}

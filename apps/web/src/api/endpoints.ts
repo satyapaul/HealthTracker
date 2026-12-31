@@ -60,12 +60,13 @@ export const authApi = {
   /**
    * Verify an OTP code; returns the opaque session token + minimal user.
    * `signupRole` only matters for a first-time sign-in (the server ignores it for
-   * an existing account); it is always sent so a new user gets the chosen role.
+   * an existing account); it is sent only in Create account mode.
    */
-  verifyOtp: (challengeId: string, otp: string, signupRole: 'patient' | 'doctor' = 'patient') =>
+  verifyOtp: (challengeId: string, otp: string, signupRole?: 'patient' | 'doctor') =>
     api.post<OtpVerifyResult>(
       '/auth/otp/verify',
-      { challengeId, otp, signupRole },
+      // Plain sign-in sends no signupRole; only Create account mode does.
+      signupRole ? { challengeId, otp, signupRole } : { challengeId, otp },
       { auth: false }
     ),
   /** Resolve the signed-in user (role + linked patient) for the stored token. */
@@ -256,6 +257,9 @@ export const chatApi = {
       `/chat/threads/${threadId}/messages`,
       { body, urgencyFlag }
     ),
+  /** Create (or fetch) the patient↔care-team thread once the patient has a doctor. */
+  ensureCareTeamThread: (patientId: string) =>
+    api.post<{ thread: ChatThreadInfo }>(`/chat/threads/${patientId}/care-team`, {}),
   markRead: (threadId: string, messageIds: string[]) =>
     api.post<unknown>(`/chat/threads/${threadId}/read`, { messageIds }),
 };

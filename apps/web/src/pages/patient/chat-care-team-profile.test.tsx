@@ -53,14 +53,59 @@ describe('ChatPage', () => {
     });
   });
 
-  it('explains when no thread exists yet', async () => {
-    stubApi(() => ({ threads: [] }));
+  it('creates the care-team thread when the patient has a doctor but no thread', async () => {
+    const { calls } = stubApi((url, c) => {
+      if (url === '/chat/threads/p1/care-team' && c.method === 'POST')
+        return {
+          thread: { id: 't9', patientId: 'p1', threadType: 'patient_care_team', createdAt: 'x' },
+        };
+      if (url === '/chat/threads/p1') return { threads: [] };
+      if (url === '/chat/threads/t9/messages') return { messages: [] };
+      return {};
+    });
     wrap(<ChatPage />);
-    expect(await screen.findByText(/starts after your first follow-up/i)).toBeInTheDocument();
+    expect(await screen.findByLabelText('Message')).toBeInTheDocument();
+    expect(calls.some((c) => c.url === '/chat/threads/p1/care-team' && c.method === 'POST')).toBe(
+      true
+    );
+  });
+  it('prompts to find a doctor when the patient has none (409)', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: string, init?: RequestInit) => {
+        const isCreate = String(input).endsWith('/care-team') && init?.method === 'POST';
+        const body = isCreate
+          ? { success: false, data: null, error: { code: 'CONFLICT', message: 'no doctor' } }
+          : { success: true, data: { threads: [] }, error: null };
+        return Promise.resolve({
+          ok: !isCreate,
+          status: isCreate ? 409 : 200,
+          text: () => Promise.resolve(JSON.stringify(body)),
+        } as unknown as Response);
+      })
+    );
+    wrap(<ChatPage />);
+    expect(await screen.findByText(/Find your doctor to start/i)).toBeInTheDocument();
+    expect(screen.queryByText(/starts after your first follow-up/i)).not.toBeInTheDocument();
   });
 });
-
 describe('CareTeamPage', () => {
+  it('shows the doctor display name and hospital', async () => {
+    stubApi(() => ({
+      doctors: [
+        {
+          doctorId: 'd1',
+          isPrimary: true,
+          displayName: 'Dr Asha Rao',
+          hospitalId: 'h1',
+          hospitalName: 'City Hospital',
+        },
+      ],
+    }));
+    wrap(<CareTeamPage />);
+    expect(await screen.findByText('Dr Asha Rao')).toBeInTheDocument();
+    expect(screen.getByText('City Hospital')).toBeInTheDocument();
+  });
   it('lists the primary doctor first', async () => {
     stubApi(() => ({
       doctors: [
