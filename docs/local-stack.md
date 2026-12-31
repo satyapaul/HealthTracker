@@ -133,12 +133,28 @@ approval and seeing a connected patient; reject with a reason, edit and re-apply
 npm run demo:videos
 ```
 
-Records `demo-videos/admin`, `patient` and `doctor` (1280x800, on-screen captions) from the
+Records five standalone videos into `demo-videos/` (1280x800, on-screen captions) from the
 real UI with Playwright video, using the same stack setup as the e2e suite (port 8099,
-`OTP_SEND_MAX_PER_HOUR=1000`). Sources are `e2e/demo/`; the regression suite is unaffected.
-The order is admin onboards, patient submits, doctor reviews and replies, patient sees the
-response, so the patient video is two clips joined at the end. With ffmpeg on PATH (or
-`FFMPEG=/path/to/ffmpeg`) the output is H.264 MP4; without it the admin and doctor videos are
-WebM and the patient video is `patient-1.webm` and `patient-2.webm`. `demo-videos/` is
-git-ignored. Known gap: the admin Hospital Registry form cannot add a hospital (the API
-requires address and country, which the form lacks); the clip shows the error.
+`OTP_SEND_MAX_PER_HOUR=1000`, `SIGNUP_MAX_PER_HOUR=1000`). Sources are `e2e/demo/`; the
+regression suite is unaffected. Phones and names are fresh per run.
+
+- `self-onboarding`: patient and doctor sign up (pending state), the admin approves both and
+  rejects a third applicant with a reason, the applicant sees the reason, corrects and re-applies,
+  the admin approves.
+- `connect-doctor`: the approved patient searches the approved doctor by name and connects;
+  the doctor (now active) sees the patient.
+- `admin`: doctor accounts, hospital registry (adds a hospital, deactivate/activate), admin-led
+  patient onboarding.
+- `patient`: the onboarded patient submits a follow-up with a PDF lab report and chats, then
+  (after the doctor video's review) sees the notification, response and dose change, opens their
+  report in the in-app viewer, chats, Care Team and Profile.
+- `doctor`: dashboard, notification, Post-Op Orders, opens the PDF in the viewer, adjusts a dose
+  with a reason, replies, chats.
+
+Videos made of several sessions are clips joined at the end. Clips that open a PDF run in full
+Chromium (the headless shell has no PDF viewer); on macOS the recorder holds a `caffeinate -d`
+assertion because full Chromium stalls when the display sleeps. Output is H.264 MP4 when an
+encoder is found: `FFMPEG=/path/to/ffmpeg`, `ffmpeg` on PATH, or the `linuxserver/ffmpeg`
+Docker image if pulled (override with `FFMPEG_DOCKER_IMAGE`). Without one, single-clip videos
+are WebM and multi-clip videos are `<name>-1.webm`, `<name>-2.webm`, ... `demo-videos/` is
+git-ignored.

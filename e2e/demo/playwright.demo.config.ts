@@ -12,10 +12,11 @@ export default defineConfig({
   workers: 1,
   fullyParallel: false,
   retries: 0,
-  timeout: 900_000,
+  timeout: 300_000,
   reporter: [['list']],
   expect: { timeout: 10_000 },
-  use: { baseURL: `http://localhost:${PORT}`, actionTimeout: 15_000 },
+  use: { baseURL: `http://localhost:${PORT}`, actionTimeout: 15_000, navigationTimeout: 30_000 },
+  // Headless shell; clips that open a PDF use launchPdfBrowser() (full Chromium) instead.
   projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
   webServer: {
     command: 'npm run stack',
@@ -27,6 +28,8 @@ export default defineConfig({
       PORT: String(PORT),
       // Several role logins per run against the same seeded phones.
       OTP_SEND_MAX_PER_HOUR: '1000',
+      // Self sign-up journeys create several new accounts per run.
+      SIGNUP_MAX_PER_HOUR: '1000',
     },
   },
 });

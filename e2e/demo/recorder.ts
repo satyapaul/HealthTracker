@@ -1,23 +1,29 @@
 /// <reference lib="dom" />
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { copyFileSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import type { Browser, Locator, Page } from '@playwright/test';
+import { chromium, type Browser, type Locator, type Page } from '@playwright/test';
 
 export const VIEWPORT = { width: 1280, height: 800 };
 export const OUT_DIR = path.resolve(__dirname, '../../demo-videos');
 const RAW_DIR = path.join(OUT_DIR, '.raw');
 
-/** Overlay: a caption pill at the top and a cursor dot (Playwright videos show no pointer). */
+/**
+ * Overlay: a caption pill near the bottom and a cursor dot (Playwright videos show no pointer).
+ * The pill sits above the sticky action footer (e.g. the submit wizard's Back/Next bar) so it
+ * covers neither page titles nor primary buttons.
+ */
 const OVERLAY_SCRIPT = `
 (() => {
+  // Top frame only: embedded frames (e.g. the PDF viewer) must not draw a second caption.
+  if (window !== window.top) return;
   const KEY = '__demo_caption';
   const ensure = () => {
     if (document.getElementById('__demo_caption')) return;
     const cap = document.createElement('div');
     cap.id = '__demo_caption';
     cap.setAttribute('aria-hidden', 'true');
-    cap.style.cssText = 'position:fixed;top:10px;left:50%;transform:translateX(-50%);z-index:2147483647;' +
+    cap.style.cssText = 'position:fixed;bottom:96px;left:50%;transform:translateX(-50%);z-index:2147483647;' +
       'max-width:70%;padding:10px 22px;border-radius:999px;background:rgba(20,24,26,0.92);color:#fff;' +
       'font:600 18px system-ui,sans-serif;pointer-events:none;text-align:center;box-shadow:0 4px 14px rgba(0,0,0,.35)';
     const dot = document.createElement('div');
@@ -73,11 +79,17 @@ export async function click(page: Page, target: Locator): Promise<void> {
   await page.waitForTimeout(700);
 }
 
-/** Visible typing at human speed. */
-export async function type(page: Page, target: Locator, text: string): Promise<void> {
+/** Visible typing at human speed; replaces any prefilled value. */
+export async function type(page: Page, target: Locator, text: string, delay = 55): Promise<void> {
   await glide(page, target);
   await target.click();
-  await target.pressSequentially(text, { delay: 55 });
+  // Date inputs take keystrokes per locale segment (mm/dd/yyyy), so set ISO values directly.
+  if ((await target.getAttribute('type')) === 'date') {
+    await target.fill(text);
+  } else {
+    await target.fill('');
+    await target.pressSequentially(text, { delay });
+  }
   await page.waitForTimeout(350);
 }
 
@@ -88,6 +100,44 @@ export async function choose(page: Page, target: Locator, label: string): Promis
   await page.waitForTimeout(700);
 }
 
+/**
+ * New-headless Chromium (launchPdfBrowser) on macOS captures video frames from the window minus an 88px
+ * title/tool-bar inset, so a viewport-sized window loses its bottom 88px (padded grey).
+ * Grow the window by that inset so frames cover the whole viewport. Override with
+ * DEMO_WINDOW_INSET (0 on other platforms by default).
+ */
+async function fitWindow(page: Page): Promise<void> {
+  const inset = Number(process.env.DEMO_WINDOW_INSET ?? (process.platform === 'darwin' ? 88 : 0));
+  if (!inset) return;
+  const cdp = await page.context().newCDPSession(page);
+  const { windowId } = await cdp.send('Browser.getWindowForTarget');
+  await cdp.send('Browser.setWindowBounds', {
+    windowId,
+    bounds: { width: VIEWPORT.width, height: VIEWPORT.height + inset },
+  });
+  await cdp.detach();
+}
+const pdfBrowsers = new WeakSet<Browser>();
+/**
+ * A full Chromium (new-headless mode) for clips that open a PDF in the in-app viewer:
+ * the default headless shell has no PDF viewer and would record a blank frame. Only
+ * those clips use it; it has shown intermittent multi-minute stalls on macOS, so the
+ * other clips stay on the headless shell.
+ */
+/**
+ * On macOS, full Chromium stops producing frames (and the clip stalls for minutes)
+ * once the display sleeps. Hold a display-sleep assertion for the life of this process.
+ */
+function keepDisplayAwake(): void {
+  if (process.platform !== 'darwin') return;
+  spawn('caffeinate', ['-d', '-w', String(process.pid)], { stdio: 'ignore' }).unref();
+}
+export async function launchPdfBrowser(): Promise<Browser> {
+  keepDisplayAwake();
+  const b = await chromium.launch({ channel: 'chromium' });
+  pdfBrowsers.add(b);
+  return b;
+}
 /**
  * Record one continuous clip: a fresh context (own session) with video on, run
  * `fn`, close, and return the saved raw WebM path.
@@ -104,6 +154,9 @@ export async function record(
   });
   await context.addInitScript(OVERLAY_SCRIPT);
   const page = await context.newPage();
+  if (pdfBrowsers.has(browser)) {
+    await fitWindow(page);
+  }
   const video = page.video();
   try {
     await fn(page);
@@ -120,20 +173,39 @@ export async function record(
   return file;
 }
 
-function ffmpegBin(): string | null {
-  const bin = process.env.FFMPEG ?? 'ffmpeg';
-  const r = spawnSync(bin, ['-version'], { stdio: 'ignore' });
-  return r.status === 0 ? bin : null;
-}
-
+type Encoder = (args: string[]) => { status: number | null; stderr: string };
 /**
- * Publish clips as demo-videos/<role>.mp4 (H.264) when ffmpeg is available
- * (PATH or FFMPEG=/path/to/ffmpeg), joining multiple clips in order. Without
- * ffmpeg, a single clip is copied as <role>.webm; multiple clips are copied as
- * <role>-1.webm, <role>-2.webm, ... because WebM files cannot be joined without it.
+ * Find an H.264-capable ffmpeg: FFMPEG=/path, then ffmpeg on PATH, then the
+ * linuxserver/ffmpeg Docker image (Playwright's bundled ffmpeg only does VP8).
+ * Docker mounts the output dir at the same path so file paths work unchanged.
+ */
+function findEncoder(): Encoder | null {
+  const run = (bin: string, args: string[]) => {
+    const r = spawnSync(bin, args, { encoding: 'utf8' });
+    return { status: r.status, stderr: r.stderr };
+  };
+  const bin = process.env.FFMPEG ?? 'ffmpeg';
+  if (spawnSync(bin, ['-version'], { stdio: 'ignore' }).status === 0) {
+    return (args) => run(bin, args);
+  }
+  const image = process.env.FFMPEG_DOCKER_IMAGE ?? 'linuxserver/ffmpeg';
+  if (spawnSync('docker', ['image', 'inspect', image], { stdio: 'ignore' }).status === 0) {
+    return (args) =>
+      run('docker', [
+        ...['run', '--rm', '-v', `${OUT_DIR}:${OUT_DIR}`, '--entrypoint', 'ffmpeg', image],
+        ...args,
+      ]);
+  }
+  return null;
+}
+/**
+ * Publish clips as demo-videos/<name>.mp4 (H.264), joining multiple clips in
+ * order. Without an H.264 ffmpeg, a single clip is copied as <name>.webm;
+ * multiple clips are copied as <name>-1.webm, <name>-2.webm, ... because WebM
+ * files cannot be joined without it.
  */
 export function publish(role: string, clips: string[]): string[] {
-  const ff = ffmpegBin();
+  const ff = findEncoder();
   if (!ff) {
     if (clips.length === 1) {
       const out = path.join(OUT_DIR, `${role}.webm`);
@@ -149,19 +221,14 @@ export function publish(role: string, clips: string[]): string[] {
   const out = path.join(OUT_DIR, `${role}.mp4`);
   const listFile = path.join(RAW_DIR, `${role}.txt`);
   writeFileSync(listFile, clips.map((c) => `file '${c}'`).join('\n'));
-  const r = spawnSync(
-    ff,
-    [
-      ...['-y', '-loglevel', 'error', '-f', 'concat', '-safe', '0', '-i', listFile],
-      ...['-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-crf', '23', '-r', '25'],
-      ...['-movflags', '+faststart', out],
-    ],
-    { encoding: 'utf8' }
-  );
+  const r = ff([
+    ...['-y', '-loglevel', 'error', '-f', 'concat', '-safe', '0', '-i', listFile],
+    ...['-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-crf', '23', '-r', '25'],
+    ...['-movflags', '+faststart', out],
+  ]);
   if (r.status !== 0) throw new Error(`ffmpeg failed for ${role}: ${r.stderr}`);
   return [out];
 }
-
 export function cleanOutputs(): void {
   rmSync(OUT_DIR, { recursive: true, force: true });
   mkdirSync(RAW_DIR, { recursive: true });
