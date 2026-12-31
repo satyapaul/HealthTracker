@@ -162,6 +162,9 @@ export interface AttachmentViewUrl {
 export interface CareTeamMember {
   doctorId: string;
   isPrimary: boolean;
+  displayName?: string | null;
+  hospitalId?: string | null;
+  hospitalName?: string | null;
 }
 
 export interface ChatThreadInfo {

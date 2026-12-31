@@ -47,7 +47,19 @@ export function CareTeamPage() {
       )}
       {(doctors ?? []).map((d, i) => (
         <Card key={d.doctorId} padding={4}>
-          <p style={{ fontWeight: 700 }}>{d.isPrimary ? 'Primary doctor' : `Doctor ${i + 1}`}</p>
+          <p style={{ fontWeight: 700 }}>
+            {d.displayName ?? (d.isPrimary ? 'Primary doctor' : `Doctor ${i + 1}`)}
+          </p>
+          {d.displayName && (
+            <p style={{ fontSize: '14px', marginTop: '2px' }}>
+              {d.isPrimary ? 'Primary doctor' : `Doctor ${i + 1}`}
+            </p>
+          )}
+          {d.hospitalName && (
+            <p style={{ color: 'var(--color-text-muted)', fontSize: '14px', marginTop: '2px' }}>
+              {d.hospitalName}
+            </p>
+          )}
           <p style={{ color: 'var(--color-text-muted)', fontSize: '14px', marginTop: '2px' }}>
             {d.isPrimary ? 'Owns your case and reviews your follow-ups.' : 'Assigned to your care.'}
           </p>
