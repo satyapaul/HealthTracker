@@ -7,6 +7,7 @@ import { describe, it, expect } from 'vitest';
 import {
   sendMessage,
   listThreads,
+  ensureCareTeamThreadForPatient,
   listMessages,
   postSystemCard,
   markRead,
@@ -342,5 +343,40 @@ describe('transcript immutability (C-10)', () => {
     // The port intentionally has no updateMessage/deleteMessage surface.
     expect(repo.updateMessage).toBeUndefined();
     expect(repo.deleteMessage).toBeUndefined();
+  });
+});
+
+describe('ensureCareTeamThreadForPatient (on-demand care-team thread)', () => {
+  it('creates the thread for a patient with a primary doctor, then reuses it', async () => {
+    const b = makeBundle();
+    b.db.primaryDoctor.set('p1', 'd1');
+    const first = await ensureCareTeamThreadForPatient(b.deps, patient('p1'), 'p1');
+    const second = await ensureCareTeamThreadForPatient(b.deps, patient('p1'), 'p1');
+    expect(first.threadType).toBe('patient_care_team');
+    expect(second.id).toBe(first.id);
+    expect(b.db.threads.size).toBe(1);
+    const res = await sendMessage(b.deps, patient('p1'), { threadId: first.id, body: 'Hi' });
+    expect(res.released).toBe(true);
+  });
+  it('rejects (CONFLICT) when the patient has no primary doctor yet', async () => {
+    const b = makeBundle();
+    await expect(ensureCareTeamThreadForPatient(b.deps, patient('p1'), 'p1')).rejects.toMatchObject(
+      { code: 'CONFLICT' }
+    );
+    expect(b.db.threads.size).toBe(0);
+  });
+  it("DENIES another patient's id, a doctor and an admin (FORBIDDEN)", async () => {
+    const b = makeBundle();
+    b.db.primaryDoctor.set('p1', 'd1');
+    await expect(ensureCareTeamThreadForPatient(b.deps, patient('p2'), 'p1')).rejects.toMatchObject(
+      { code: 'FORBIDDEN' }
+    );
+    await expect(ensureCareTeamThreadForPatient(b.deps, doctor('d1'), 'p1')).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    await expect(
+      ensureCareTeamThreadForPatient(b.deps, { userId: 'a1', role: 'admin', patientId: '' }, 'p1')
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(b.db.threads.size).toBe(0);
   });
 });

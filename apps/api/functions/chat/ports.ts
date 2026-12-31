@@ -90,6 +90,8 @@ export interface ChatRepository {
   // ── System cards (WP 5.2) ────────────────────────────────────────────────
   /** Find or create the patient_care_team thread for a patient; returns its id. */
   ensureCareTeamThread(patientId: string, newThreadId: string): Promise<string>;
+  /** patients.primary_doctor_id for the patient (RLS-scoped — null if unset or not visible). */
+  findPrimaryDoctorId(patientId: string): Promise<string | null>;
   /** Append an immutable system card (sender_role='system', sender_user_id NULL). */
   insertSystemCard(input: NewSystemCardInput): Promise<MessageRecord>;
   /** The user ids to notify for a thread's patient (full membership). */

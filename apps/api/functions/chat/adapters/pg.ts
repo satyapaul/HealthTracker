@@ -210,6 +210,14 @@ class PgChatRepository implements ChatRepository {
     );
     return rows[0].id;
   }
+  async findPrimaryDoctorId(patientId: string): Promise<string | null> {
+    if (!isUuid(patientId)) return null;
+    const { rows } = await this.client.query<{ primary_doctor_id: string | null }>(
+      'SELECT primary_doctor_id FROM patients WHERE id = $1',
+      [patientId]
+    );
+    return rows[0]?.primary_doctor_id ?? null;
+  }
   /** System cards go through the V24 SECURITY DEFINER function (admin session only). */
   async insertSystemCard(input: NewSystemCardInput): Promise<MessageRecord> {
     const { rows } = await guarded(() =>

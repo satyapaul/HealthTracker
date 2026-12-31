@@ -130,6 +130,9 @@ export class FakeDb implements DbPort, ChatRepository {
     return (this.threadMembers.get(threadId) ?? []).filter((u) => u !== exceptUserId);
   }
 
+  async findPrimaryDoctorId(patientId: string): Promise<string | null> {
+    return this.primaryDoctor.get(patientId) ?? null;
+  }
   // ── System cards (WP 5.2) ────────────────────────────────────────────────
   async ensureCareTeamThread(patientId: string, newThreadId: string): Promise<string> {
     for (const t of this.threads.values()) {

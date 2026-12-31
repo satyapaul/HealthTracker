@@ -25,6 +25,7 @@ import { buildDeps } from './factory';
 import {
   sendMessage,
   listThreads,
+  ensureCareTeamThreadForPatient,
   listMessages,
   markRead,
   typing,
@@ -97,6 +98,15 @@ async function routeHttp(deps: ChatDeps, event: ApiGatewayEvent): Promise<HttpRe
     if (threadsMatch && method === 'GET') {
       const threads = await listThreads(deps, principal, decodeURIComponent(threadsMatch[1]));
       return respondOk({ threads });
+    }
+    const careTeamThreadMatch = /^\/chat\/threads\/([^/]+)\/care-team$/.exec(path);
+    if (careTeamThreadMatch && method === 'POST') {
+      const thread = await ensureCareTeamThreadForPatient(
+        deps,
+        principal,
+        decodeURIComponent(careTeamThreadMatch[1])
+      );
+      return respondOk({ thread });
     }
     const messagesMatch = /^\/chat\/threads\/([^/]+)\/messages$/.exec(path);
     if (messagesMatch && method === 'GET') {

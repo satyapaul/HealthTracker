@@ -394,6 +394,40 @@ export async function listThreads(
   });
 }
 
+/**
+ * Find or create the caller's own patient_care_team thread on demand
+ * (POST /chat/threads/{patientId}/care-team). Only the patient/caregiver of that
+ * patient may call it, and the patient must already have a primary doctor.
+ * RLS (ct_patient_insert) is the second gate for the INSERT.
+ */
+export async function ensureCareTeamThreadForPatient(
+  deps: ChatDeps,
+  principal: Principal,
+  patientId: string
+): Promise<ThreadRecord> {
+  if (principal.role !== 'patient' && principal.role !== 'caregiver') {
+    throw new AppError('FORBIDDEN', 'Only the patient or caregiver can start this conversation');
+  }
+  if (!principal.patientId || principal.patientId !== patientId) {
+    throw new AppError('FORBIDDEN', 'Not permitted for this patient');
+  }
+  const ctx = sessionContext(principal);
+  const thread = await deps.db.transaction(async (repo) => {
+    await repo.setSessionContext(ctx);
+    const primaryDoctorId = await repo.findPrimaryDoctorId(patientId);
+    if (!primaryDoctorId) {
+      throw new AppError('CONFLICT', 'Connect to a doctor before starting a conversation');
+    }
+    const threadId = await repo.ensureCareTeamThread(patientId, deps.ids.uuid());
+    return repo.findThreadById(threadId);
+  });
+  if (!thread) {
+    throw new AppError('FORBIDDEN', 'Not a member of this thread');
+  }
+  deps.logger.info('chat.thread.ensured', { threadId: thread.id });
+  return thread;
+}
+
 /** List released messages in a thread (RLS-scoped). */
 export async function listMessages(
   deps: ChatDeps,

@@ -132,3 +132,74 @@ describe('chat pg adapter', () => {
     ).rejects.toMatchObject({ code: '42501' });
   });
 });
+describe('POST /chat/threads/{patientId}/care-team (on-demand thread)', () => {
+  it('a patient with a primary doctor creates the thread before any review and chats with the doctor', async () => {
+    const h = handlerWithDeps(deps);
+    const patientId = randomUUID();
+    const userId = randomUUID();
+    await admin.query(
+      `INSERT INTO patients (id, name, max_id, primary_doctor_id) VALUES ($1,'IT Pat N',$2,$3)`,
+      [patientId, `${w.run}-N`, w.doctor1]
+    );
+    await admin.query(
+      `INSERT INTO users (id, role, display_name, email, status, linked_patient_id)
+       VALUES ($1,'patient','IT PU N',$2,'active',$3)`,
+      [userId, `${userId}@chat-it.invalid`, patientId]
+    );
+    try {
+      const principal = { userId, role: 'patient', patientId };
+      expect(
+        (await callHandler(h, 'GET', `/chat/threads/${patientId}`, principal)).json.data
+      ).toEqual({
+        threads: [],
+      });
+      const created = await callHandler(
+        h,
+        'POST',
+        `/chat/threads/${patientId}/care-team`,
+        principal
+      );
+      expect(created.status).toBe(200);
+      expect(created.json.data.thread.threadType).toBe('patient_care_team');
+      const again = await callHandler(h, 'POST', `/chat/threads/${patientId}/care-team`, principal);
+      expect(again.json.data.thread.id).toBe(created.json.data.thread.id);
+      const tid = created.json.data.thread.id as string;
+      await sendMessage(deps, chatP(principal), { threadId: tid, body: 'before any review' });
+      await admin.query(
+        `INSERT INTO doctor_patient_assignments (doctor_id, patient_id, assigned_by) VALUES ($1,$2,$3)`,
+        [w.doctor1, patientId, w.adminUser]
+      );
+      const doctorView = await callHandler(
+        h,
+        'GET',
+        `/chat/threads/${tid}/messages`,
+        as().doctor1()
+      );
+      expect(doctorView.json.data.messages.map((m: { body: string }) => m.body)).toEqual([
+        'before any review',
+      ]);
+    } finally {
+      await admin.query('DELETE FROM patients WHERE id = $1', [patientId]);
+      await admin.query('DELETE FROM users WHERE id = $1', [userId]);
+    }
+  });
+  it('is a 409 for a patient without a primary doctor', async () => {
+    const r = await callHandler(
+      handlerWithDeps(deps),
+      'POST',
+      `/chat/threads/${w.patientB}/care-team`,
+      as().patientB()
+    );
+    expect(r.status).toBe(409);
+    expect(
+      await rows(admin, 'SELECT 1 FROM chat_threads WHERE patient_id = $1', [w.patientB])
+    ).toEqual([]);
+  });
+  it("is a 403 for another patient's id, a doctor and an admin", async () => {
+    const h = handlerWithDeps(deps);
+    for (const p of [as().patientB(), as().doctor1(), as().admin()]) {
+      const r = await callHandler(h, 'POST', `/chat/threads/${w.patientA}/care-team`, p);
+      expect(r.status).toBe(403);
+    }
+  });
+});
