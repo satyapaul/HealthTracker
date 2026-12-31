@@ -191,16 +191,66 @@ describe('V25: prescription amendment', () => {
     ).rejects.toMatchObject({ code: '42501' });
   });
 
-  it('a raw doctor UPDATE of the doses alone on a reviewed row is allowed by the guard', async () => {
+  const HISTORY = { code: '42501', constraint: 'follow_up_rows_dose_history_required' };
+  it('V36: a raw doctor UPDATE of the doses without a dose_changes row fails at commit and changes nothing', async () => {
     const rowId = await seedRow('reviewed', '2031-01-03', { pred: '5' });
+    await expect(
+      asApp(
+        ctxDoctor1(),
+        `UPDATE follow_up_rows SET doctor_prescribed_doses = '{"pred":"7"}'::jsonb WHERE id = $1`,
+        [rowId]
+      )
+    ).rejects.toMatchObject(HISTORY);
+    const [row] = await rows<{ doctor_prescribed_doses: Record<string, string> }>(
+      admin,
+      'SELECT doctor_prescribed_doses FROM follow_up_rows WHERE id = $1',
+      [rowId]
+    );
+    expect(row.doctor_prescribed_doses).toEqual({ pred: '5' });
+  });
+  it('V36: a raw doctor UPDATE with a matching dose_changes row in the same transaction commits', async () => {
+    const rowId = await seedRow('reviewed', '2031-01-04', { pred: '5' });
+    await withRlsTransaction(app, ctxDoctor1(), async (c) => {
+      await c.query(
+        `INSERT INTO dose_changes (id, follow_up_row_id, field_name, old_value, new_value, changed_by)
+         VALUES ($1,$2,'pred','5','7',$3)`,
+        [randomUUID(), rowId, id.doctor1]
+      );
+      const res = await c.query(
+        `UPDATE follow_up_rows SET doctor_prescribed_doses = '{"pred":"7"}'::jsonb WHERE id = $1`,
+        [rowId]
+      );
+      expect(res.rowCount).toBe(1);
+    });
+  });
+  it('V36: a dose_changes row from an EARLIER transaction does not satisfy the check', async () => {
+    const rowId = await seedRow('reviewed', '2031-01-05', { pred: '5' });
+    await asApp(
+      ctxDoctor1(),
+      `INSERT INTO dose_changes (id, follow_up_row_id, field_name, old_value, new_value, changed_by)
+       VALUES ($1,$2,'pred','5','8',$3)`,
+      [randomUUID(), rowId, id.doctor1]
+    );
+    await expect(
+      asApp(
+        ctxDoctor1(),
+        `UPDATE follow_up_rows SET doctor_prescribed_doses = '{"pred":"8"}'::jsonb WHERE id = $1`,
+        [rowId]
+      )
+    ).rejects.toMatchObject(HISTORY);
+  });
+  it('V36: a pending -> reviewed UPDATE that prescribes exactly the reported doses needs no history', async () => {
+    const rowId = await seedRow('pending', '2031-01-06');
     const res = await asApp(
       ctxDoctor1(),
-      `UPDATE follow_up_rows SET doctor_prescribed_doses = '{"pred":"7"}'::jsonb WHERE id = $1`,
-      [rowId]
+      `UPDATE follow_up_rows
+          SET doctor_prescribed_doses = '{"neoral_tac":"2/2","pred":"5"}'::jsonb,
+              status = 'reviewed', reviewed_at = now(), reviewed_by = $2
+        WHERE id = $1`,
+      [rowId, id.doctor1]
     );
     expect(res.rowCount).toBe(1);
   });
-
   const stillLocked: [string, string, unknown[]][] = [
     ['lab_values', `lab_values = '{"hb":99}'::jsonb`, []],
     ['patient_reported_doses', `patient_reported_doses = '{"pred":"99"}'::jsonb`, []],

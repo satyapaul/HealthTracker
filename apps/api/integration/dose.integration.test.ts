@@ -652,11 +652,20 @@ describe('V20 (open item C): an assigned doctor may change only review + hospita
   it('allows the review columns pending -> reviewed as the session user', async () => {
     const rowId = await seedRow(id.patientA, '2026-06-24', 'pending');
     try {
-      await asDoctor(
-        `UPDATE follow_up_rows SET doctor_prescribed_doses = '{"pred":"4"}'::jsonb, status = 'reviewed',
-           reviewed_at = now(), reviewed_by = $2 WHERE id = $1`,
-        [rowId, id.doctor1]
-      );
+      // V36: the changed dose (patient reported pred 5 -> prescribed 4) needs its
+      // dose_changes row in the same transaction.
+      await withRlsTransaction(app, doctor(), async (c) => {
+        await c.query(
+          `INSERT INTO dose_changes (id, follow_up_row_id, field_name, old_value, new_value, changed_by)
+           VALUES ($1,$2,'pred','5','4',$3)`,
+          [randomUUID(), rowId, id.doctor1]
+        );
+        await c.query(
+          `UPDATE follow_up_rows SET doctor_prescribed_doses = '{"pred":"4"}'::jsonb, status = 'reviewed',
+             reviewed_at = now(), reviewed_by = $2 WHERE id = $1`,
+          [rowId, id.doctor1]
+        );
+      });
       expect((await snapshot(rowId))[0]).toMatchObject({
         status: 'reviewed',
         reviewed_by: id.doctor1,

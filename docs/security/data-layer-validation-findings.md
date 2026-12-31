@@ -667,9 +667,9 @@ Decisions made on the user's behalf as defaults; none is accepted until a human 
   and nothing else (status, `reviewed_at`, `reviewed_by`, labs, hospital columns stay
   locked; the 16 V20 spoof checks still fail with 42501). The trigger cannot see sibling
   statements, so the dose service (`PUT /followup/rows/{id}/prescription`) appends the
-  matching `dose_changes` rows in the same transaction; a raw doctor UPDATE of the doses
-  alone is allowed by the trigger and leaves no `dose_changes` row. Please confirm that
-  residual gap is acceptable. Rejected: a `prescription_amendments` table.
+  matching `dose_changes` rows in the same transaction. The residual gap (a raw doctor
+  UPDATE of the doses alone left no `dose_changes` row) is CLOSED by V36 below.
+  Rejected: a `prescription_amendments` table.
 - **V26, admin-only patient header fields (extends V18).** `name`, `max_id`,
   `age_years`, `sex`, `date_of_operation`, `diagnosis`, `histopathology` and
   `anastomosis_type` change only in an admin session. The patient keeps `photo_url`,
@@ -694,6 +694,32 @@ Decisions made on the user's behalf as defaults; none is accepted until a human 
 - **42501 to 403 mapping.** The dose adapter now classifies 42501 as `DbPermissionError`
   and the dose and attachment services return 403 (was 500). The dose atomicity
   integration test that expected 500 for a DB-side RLS rejection now expects 403.
+- **V35, `care_team_doctors(patient_id)` (new SECURITY DEFINER read), human sign-off
+  required.** Returns `doctor_id`, `display_name`, `is_primary`, `hospital_id`,
+  `hospital_name` for the active doctors on a patient's care team (primary or assigned),
+  with the doctor's primary active affiliation. Caller must be an active admin, the
+  patient's own patient/caregiver session, or a doctor on that care team; anything else
+  is 42501. No email or phone is returned, and `users` stays self-read only. EXECUTE is
+  revoked from PUBLIC and granted to the app role; search_path pinned. Used by
+  `GET /patients/{id}/care-team`.
+- **V36, dose-history guard (closes the V25 residual gap), human sign-off required.** A
+  DEFERRABLE INITIALLY DEFERRED constraint trigger on `follow_up_rows` (AFTER UPDATE OF
+  `doctor_prescribed_doses`). At COMMIT, for a doctor session, every dose key whose value
+  differs from its baseline (previous prescription, else the patient-reported value)
+  needs a `dose_changes` row for that row, key and new value, `changed_by` = the session
+  user and `xmin` = the current transaction (`changed_at` is client-supplied, so it is not
+  used). Violation: 42501, constraint `follow_up_rows_dose_history_required`. A review
+  that prescribes exactly the reported doses needs no row. The API review and amend paths
+  already insert the rows first, so they are unchanged.
+- **V37, range CHECKs (`NOT VALID`), human sign-off required.** `patients.date_of_operation`
+  and `follow_up_rows.pp_date` between 1900-01-01 and 2100-12-31; `patients.age_years`
+  between 0 and 120. `NOT VALID` so an existing out-of-range legacy row does not break the
+  migration; new writes are checked. The no-future-date rule stays in the API
+  (`checkIsoDate` in `@postopcare/common`), because `NOW()` is not immutable.
+- **Chat thread route, human sign-off required.** `POST /chat/threads/{patientId}/care-team`
+  creates the caller's own `patient_care_team` thread on demand. Only the patient/caregiver
+  whose session `patientId` matches may call it (others 403) and the patient must have a
+  primary doctor (else 409). No policy change: `ct_patient_insert` already allows it.
 - Process note: V27 was edited once (adding the REVOKE) after being applied to the local
   dev database moments earlier, followed by `flyway repair` on that database. It had not
   been applied anywhere else.
@@ -903,7 +929,8 @@ Tests: `apps/api/functions/followup/__tests__/attachment-view.test.ts`,
   update guard relaxed), V26 (admin-only header fields), V27 (audit table
   grants), V28 (SECURITY DEFINER admin functions), the 403 error mapping change,
   real-stack session resolution from Redis, the local OTP switch, and the
-  care-team read that reuses the V29 definer function.
+  care-team read (now the V35 definer function), V36, V37 and the on-demand chat thread
+  route.
   Self-onboarding (V30-V32, status gate, signup role, definer functions) is listed in full in
   the section above.
 - The audit writer (DynamoDB) and secrets provider are still stubs; the
