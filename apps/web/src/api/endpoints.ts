@@ -303,7 +303,9 @@ export interface NewHospitalBody {
   hospitalCode: string;
   hospitalName: string;
   hospitalType: string;
-  city?: string;
+  addressLine1: string;
+  city: string;
+  country: string;
 }
 export const adminApi = {
   createPatient: (body: NewPatientBody) => api.post<PatientChart>('/patients', body),

@@ -12,7 +12,9 @@ export function HospitalRegistryPage() {
   const [code, setCode] = useState('');
   const [name, setName] = useState('');
   const [type, setType] = useState('general');
+  const [addressLine1, setAddressLine1] = useState('');
   const [city, setCity] = useState('');
+  const [country, setCountry] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -47,13 +49,17 @@ export function HospitalRegistryPage() {
           hospitalCode: code.trim(),
           hospitalName: name.trim(),
           hospitalType: type,
-          city: city.trim() || undefined,
+          addressLine1: addressLine1.trim(),
+          city: city.trim(),
+          country: country.trim(),
         }),
       'Could not add the hospital.'
     );
     setCode('');
     setName('');
+    setAddressLine1('');
     setCity('');
+    setCountry('');
   }
 
   return (
@@ -77,8 +83,24 @@ export function HospitalRegistryPage() {
               ))}
             </select>
           </label>
+          <TextField
+            label="Address line 1"
+            value={addressLine1}
+            onChange={(e) => setAddressLine1(e.target.value)}
+          />
           <TextField label="City" value={city} onChange={(e) => setCity(e.target.value)} />
-          <Button disabled={busy || !code.trim() || !name.trim()} onClick={() => void create()}>
+          <TextField label="Country" value={country} onChange={(e) => setCountry(e.target.value)} />
+          <Button
+            disabled={
+              busy ||
+              !code.trim() ||
+              !name.trim() ||
+              !addressLine1.trim() ||
+              !city.trim() ||
+              !country.trim()
+            }
+            onClick={() => void create()}
+          >
             Add hospital
           </Button>
           {error && (

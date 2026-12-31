@@ -63,6 +63,33 @@ describe('HospitalRegistryPage', () => {
   });
 });
 
+describe('HospitalRegistryPage add form', () => {
+  it('sends address, city and country when adding a hospital', async () => {
+    const { calls } = stub((url, c) => {
+      if (c.method === 'POST') return { id: 'h2', hospitalCode: 'H2', status: 'active' };
+      return { hospitals: [] };
+    });
+    wrap(<HospitalRegistryPage />);
+    await userEvent.type(await screen.findByLabelText('Hospital code'), 'H2');
+    await userEvent.type(screen.getByLabelText('Hospital name'), 'New Hospital');
+    const add = screen.getByRole('button', { name: 'Add hospital' });
+    expect(add).toBeDisabled();
+    await userEvent.type(screen.getByLabelText('Address line 1'), '1 Main Road');
+    await userEvent.type(screen.getByLabelText('City'), 'Delhi');
+    await userEvent.type(screen.getByLabelText('Country'), 'India');
+    await userEvent.click(add);
+    await waitFor(() => {
+      const post = calls.find((c) => c.url === '/admin/hospitals' && c.method === 'POST')!;
+      expect(post.body).toMatchObject({
+        hospitalCode: 'H2',
+        hospitalName: 'New Hospital',
+        addressLine1: '1 Main Road',
+        city: 'Delhi',
+        country: 'India',
+      });
+    });
+  });
+});
 describe('OnboardPatientPage', () => {
   it('creates the chart, links the phone and assigns the doctor in order', async () => {
     const { calls } = stub((url) => {
