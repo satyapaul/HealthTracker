@@ -13,10 +13,7 @@ import {
   toCreateBody,
   type WizardState,
 } from '../../features/followup/wizard-state';
-
-function todayIso(): string {
-  return new Date().toISOString().slice(0, 10);
-}
+import { todayIso } from '../../lib/dates';
 
 /**
  * Submit Follow-Up — the 3-step patient wizard (Labs -> Meds -> Review).

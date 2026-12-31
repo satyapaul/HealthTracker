@@ -3,6 +3,7 @@ import { Button, Card, TextField } from '../../ui';
 import { adminApi } from '../../api/endpoints';
 import { ApiError } from '../../api/client';
 import type { DoctorAccount, HospitalRecord } from '../../api/types';
+import { MIN_DATE, todayIso } from '../../lib/dates';
 
 /**
  * Admin: onboard a patient. Creates the chart, links the patient's login by
@@ -133,6 +134,8 @@ export function OnboardPatientPage() {
           <TextField
             label="Date of operation"
             type="date"
+            min={MIN_DATE}
+            max={todayIso()}
             value={f.dateOfOperation}
             onChange={set('dateOfOperation')}
           />
