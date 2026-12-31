@@ -12,7 +12,14 @@
  * No PHI is logged or placed in error messages. All reads/writes run inside a
  * transaction with the RLS session context set first.
  */
-import { AccountStatusError, DbConstraintError, DbPermissionError } from '@postopcare/common';
+import {
+  AccountStatusError,
+  DbConstraintError,
+  DbPermissionError,
+  checkIsoDate,
+  dateCheckMessage,
+  isValidAgeYears,
+} from '@postopcare/common';
 import { AppError } from '../envelope';
 import type { PatientDeps } from '../deps';
 import type { Principal } from '../http';
@@ -111,6 +118,29 @@ function assertSex(sex: string | undefined): 'M' | 'F' | 'O' {
   return sex as 'M' | 'F' | 'O';
 }
 
+/** Date of operation: a real ISO calendar date, years 1900..2100, not in the future. */
+function assertDateOfOperation(deps: PatientDeps, value: string | undefined): string {
+  const v = assertRequired(value, 'dateOfOperation');
+  const failure = checkIsoDate(v, { noFuture: true, now: deps.clock.now() });
+  if (failure) {
+    throw new AppError('VALIDATION_ERROR', dateCheckMessage('dateOfOperation', failure), {
+      field: 'dateOfOperation',
+    });
+  }
+  return v;
+}
+function assertAgeYears(value: number): number {
+  if (!isValidAgeYears(value)) {
+    throw new AppError(
+      'VALIDATION_ERROR',
+      "Field 'ageYears' must be a number from 0 to 120 (one decimal at most)",
+      {
+        field: 'ageYears',
+      }
+    );
+  }
+  return value;
+}
 function assertRequired(value: string | undefined, field: string): string {
   if (value === undefined || value.length === 0) {
     throw new AppError('VALIDATION_ERROR', `Field '${field}' is required`, { field });
@@ -139,7 +169,7 @@ export async function createPatient(
   if (cmd.ageYears === undefined) {
     throw new AppError('VALIDATION_ERROR', "Field 'ageYears' is required", { field: 'ageYears' });
   }
-  const dateOfOperation = assertRequired(cmd.dateOfOperation, 'dateOfOperation');
+  const dateOfOperation = assertDateOfOperation(deps, cmd.dateOfOperation);
   const diagnosis = assertRequired(cmd.diagnosis, 'diagnosis');
   const histopathology = assertRequired(cmd.histopathology, 'histopathology');
   const anastomosisType = assertRequired(cmd.anastomosisType, 'anastomosisType');
@@ -153,7 +183,7 @@ export async function createPatient(
   const input: NewPatientInput = {
     id: deps.ids.uuid(),
     name,
-    ageYears: cmd.ageYears,
+    ageYears: assertAgeYears(cmd.ageYears),
     sex,
     maxId,
     photoUrl: cmd.photoUrl ?? null,
@@ -384,11 +414,11 @@ export async function updatePatient(
   const update: PatientUpdateInput = {};
   if (cmd.name !== undefined) update.name = assertRequired(cmd.name, 'name');
   if (cmd.maxId !== undefined) update.maxId = assertRequired(cmd.maxId, 'maxId');
-  if (cmd.ageYears !== undefined) update.ageYears = cmd.ageYears;
+  if (cmd.ageYears !== undefined) update.ageYears = assertAgeYears(cmd.ageYears);
   if (cmd.sex !== undefined) update.sex = assertSex(cmd.sex);
   if (cmd.photoUrl !== undefined) update.photoUrl = cmd.photoUrl;
   if (cmd.dateOfOperation !== undefined)
-    update.dateOfOperation = assertRequired(cmd.dateOfOperation, 'dateOfOperation');
+    update.dateOfOperation = assertDateOfOperation(deps, cmd.dateOfOperation);
   if (cmd.diagnosis !== undefined) update.diagnosis = assertRequired(cmd.diagnosis, 'diagnosis');
   if (cmd.histopathology !== undefined)
     update.histopathology = assertRequired(cmd.histopathology, 'histopathology');

@@ -43,6 +43,26 @@ function seedPendingRow(b: ReturnType<typeof makeBundle>): void {
   b.db.assign('d1', 'p1');
 }
 
+describe('PUT /followup/rows/{id}/response (additional test dates)', () => {
+  it('rejects an additional test with an out-of-range due_date (VALIDATION_ERROR)', async () => {
+    const b = makeBundle(new Date('2026-06-10T10:00:00.000Z'));
+    seedPendingRow(b);
+    const res = await route(
+      b.deps,
+      req({
+        method: 'PUT',
+        path: `/followup/rows/${ROW}/response`,
+        principal: doctor('d1'),
+        body: JSON.stringify({
+          doctorPrescribedDoses: { pred: '5' },
+          additionalTests: [{ code: 'TAC_LEVEL', due_date: '40210-02-20' }],
+        }),
+      })
+    );
+    expect(res.statusCode).toBe(400);
+    expect(parse(res.body).error?.code).toBe('VALIDATION_ERROR');
+  });
+});
 describe('PUT /followup/rows/{id}/response (doctor review)', () => {
   it('records dose changes, writes the response, and marks the row reviewed', async () => {
     const b = makeBundle(new Date('2026-06-10T10:00:00.000Z'));

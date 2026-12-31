@@ -491,7 +491,7 @@ export interface FakeBundle {
 }
 
 export function makeBundle(now?: Date): FakeBundle {
-  const clock = new FixedClock(now ?? new Date('2026-01-01T00:00:00.000Z'));
+  const clock = new FixedClock(now ?? new Date('2027-01-01T00:00:00.000Z'));
   const ids = new FakeIds();
   const db = new FakeDb(clock);
   const hospital = new FakeHospital();

@@ -71,6 +71,11 @@ export class FakeDb implements DbPort, PatientRepository {
 
   constructor(private clock: Clock) {}
 
+  /** doctorId -> directory entry (display name + hospital), as care_team_doctors would return. */
+  public doctorDirectory = new Map<
+    string,
+    { displayName: string; hospitalId: string | null; hospitalName: string | null }
+  >();
   /** Test helper: assign a doctor to a patient. */
   assign(doctorId: string, patientId: string): void {
     this.assignments.add(`${doctorId}:${patientId}`);
@@ -238,7 +243,16 @@ export class FakeDb implements DbPort, PatientRepository {
       if (pid === patientId) ids.add(doctorId);
     }
     return [...ids]
-      .map((doctorId) => ({ doctorId, isPrimary: doctorId === row.primaryDoctorId }))
+      .map((doctorId) => {
+        const d = this.doctorDirectory.get(doctorId);
+        return {
+          doctorId,
+          displayName: d?.displayName ?? doctorId,
+          isPrimary: doctorId === row.primaryDoctorId,
+          hospitalId: d?.hospitalId ?? null,
+          hospitalName: d?.hospitalName ?? null,
+        };
+      })
       .sort(
         (a, b) => Number(b.isPrimary) - Number(a.isPrimary) || a.doctorId.localeCompare(b.doctorId)
       );
@@ -253,7 +267,7 @@ export interface FakeBundle {
 }
 
 export function makeBundle(now?: Date): FakeBundle {
-  const clock = new FixedClock(now ?? new Date('2026-01-01T00:00:00.000Z'));
+  const clock = new FixedClock(now ?? new Date('2027-01-01T00:00:00.000Z'));
   const ids = new FakeIds();
   const db = new FakeDb(clock);
   const deps: PatientDeps = { db, clock, ids, logger: noopLogger };

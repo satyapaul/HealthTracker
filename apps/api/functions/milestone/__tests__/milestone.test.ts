@@ -98,6 +98,24 @@ describe('POST /milestones (doctor create)', () => {
     expect(res.statusCode).toBe(400);
   });
 
+  it.each(['40210-02-20', '2101-01-01', '2026-02-30'])(
+    'rejects an out-of-range or non-calendar dueDate %s',
+    async (dueDate) => {
+      const b = makeMilestoneBundle(new Date('2026-06-01T00:00:00.000Z'));
+      b.db.assign('d1', 'p1');
+      const res = await route(
+        b.deps,
+        req({
+          method: 'POST',
+          path: '/milestones',
+          principal: doctor('d1'),
+          body: JSON.stringify({ patientId: 'p1', type: 'follow_up', title: 'x', dueDate }),
+        })
+      );
+      expect(res.statusCode).toBe(400);
+      expect(b.db.milestones.size).toBe(0);
+    }
+  );
   it('forbids a doctor not assigned to the patient', async () => {
     const b = makeMilestoneBundle(new Date('2026-06-01T00:00:00.000Z'));
     const res = await route(

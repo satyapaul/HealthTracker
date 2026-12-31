@@ -290,6 +290,27 @@ describe('PUT /followup/rows/{id}/submit', () => {
     expect(data.submittedAt).toBe('2026-06-02T09:00:00.000Z');
   });
 
+  it.each([
+    ['year 40210', '40210-02-20'],
+    ['a non-calendar day', '2026-02-30'],
+    ['year 1899', '1899-12-31'],
+    ['a future date', '2099-01-01'],
+  ])('rejects a draft with ppDate = %s (VALIDATION_ERROR on ppDate)', async (_n, ppDate) => {
+    const b = makeBundle();
+    const res = await route(
+      b.deps,
+      req({
+        method: 'POST',
+        path: '/followup/rows',
+        principal: patient('p1'),
+        body: fullRowBody({ ppDate }),
+      })
+    );
+    expect(res.statusCode).toBe(400);
+    const env = parse(res.body);
+    expect(env.error?.code).toBe('VALIDATION_ERROR');
+    expect((env.error?.details as { field?: string }).field).toBe('ppDate');
+  });
   it('rejects submitting a row with no lab values', async () => {
     const b = makeBundle();
     await route(

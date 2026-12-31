@@ -19,7 +19,12 @@
  * service adds the role check and the status/duplicate guards; a doctor not
  * assigned to the patient simply cannot see the row (NOT_FOUND).
  */
-import { DbConstraintError, DbPermissionError } from '@postopcare/common';
+import {
+  DbConstraintError,
+  DbPermissionError,
+  checkIsoDate,
+  dateCheckMessage,
+} from '@postopcare/common';
 import { AppError } from '../envelope';
 import type { DoseDeps } from '../deps';
 import type { Principal } from '../http';
@@ -79,6 +84,27 @@ function mapConstraintError(err: unknown): never {
   throw err;
 }
 
+/** Each additional test's optional due date must be a real ISO date in range. */
+function assertAdditionalTestDates(tests: unknown[]): void {
+  for (const t of tests) {
+    if (t === null || typeof t !== 'object') continue;
+    const rec = t as Record<string, unknown>;
+    for (const key of ['due_date', 'dueDate']) {
+      const v = rec[key];
+      if (v === undefined || v === null) continue;
+      const failure = checkIsoDate(v);
+      if (failure) {
+        throw new AppError(
+          'VALIDATION_ERROR',
+          dateCheckMessage('additionalTests.due_date', failure),
+          {
+            field: 'additionalTests',
+          }
+        );
+      }
+    }
+  }
+}
 /** Submit a doctor review for a pending follow-up row. */
 export async function submitReview(
   deps: DoseDeps,
@@ -87,6 +113,7 @@ export async function submitReview(
   cmd: SubmitReviewCommand
 ): Promise<ReviewResult> {
   const ctx = doctorContext(principal);
+  assertAdditionalTestDates(cmd.additionalTests);
   const reviewedAt = deps.clock.now().toISOString();
 
   const result = await deps.db

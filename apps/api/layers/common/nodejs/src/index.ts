@@ -28,3 +28,12 @@ export {
   classifyPgError,
   classifyPgPermissionError,
 } from './pg-errors';
+export type { DateCheckFailure, IsoDateOptions } from './date-validation';
+export {
+  MIN_DATE_YEAR,
+  MAX_DATE_YEAR,
+  MAX_AGE_YEARS,
+  checkIsoDate,
+  dateCheckMessage,
+  isValidAgeYears,
+} from './date-validation';

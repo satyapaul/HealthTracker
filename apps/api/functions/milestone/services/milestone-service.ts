@@ -6,13 +6,13 @@
  * reminder_schedules rows are computed and inserted in the same transaction.
  * GET /milestones: list a patient's milestones (RLS-scoped).
  */
+import { checkIsoDate, dateCheckMessage } from '@postopcare/common';
 import { AppError } from '../envelope';
 import type { MilestoneDeps } from '../deps';
 import type { Principal } from '../http';
 import type { MilestoneRecord, MilestoneType, SessionContext } from '../ports';
 import { computeReminderSchedule } from '../reminder-schedule';
 
-const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 const CREATABLE_TYPES: readonly MilestoneType[] = [
   'follow_up',
   'post_op_checkpoint',
@@ -48,8 +48,9 @@ export async function createMilestone(
 ): Promise<CreateMilestoneResult> {
   const ctx = doctorContext(principal);
 
-  if (!ISO_DATE.test(cmd.dueDate)) {
-    throw new AppError('VALIDATION_ERROR', "Field 'dueDate' must be an ISO date (YYYY-MM-DD)", {
+  const dueFailure = checkIsoDate(cmd.dueDate);
+  if (dueFailure) {
+    throw new AppError('VALIDATION_ERROR', dateCheckMessage('dueDate', dueFailure), {
       field: 'dueDate',
     });
   }

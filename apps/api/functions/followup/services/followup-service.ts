@@ -15,7 +15,12 @@
  *  - One row per (patient, pp_date).
  *  - No PHI in logs or error messages; all DB work runs under RLS context.
  */
-import { DbConstraintError, DbPermissionError } from '@postopcare/common';
+import {
+  DbConstraintError,
+  DbPermissionError,
+  checkIsoDate,
+  dateCheckMessage,
+} from '@postopcare/common';
 import { AppError } from '../envelope';
 import type { FollowupDeps } from '../deps';
 import type { Principal } from '../http';
@@ -68,17 +73,15 @@ function mapConstraintError(err: unknown): never {
   throw err;
 }
 
-const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
-
-function assertPpDate(ppDate: string): string {
-  if (!ISO_DATE.test(ppDate)) {
-    throw new AppError('VALIDATION_ERROR', "Field 'ppDate' must be an ISO date (YYYY-MM-DD)", {
+function assertPpDate(deps: FollowupDeps, ppDate: string): string {
+  const failure = checkIsoDate(ppDate, { noFuture: true, now: deps.clock.now() });
+  if (failure) {
+    throw new AppError('VALIDATION_ERROR', dateCheckMessage('ppDate', failure), {
       field: 'ppDate',
     });
   }
   return ppDate;
 }
-
 export interface CreateDraftCommand {
   ppDate: string;
   engagementHospitalId: string;
@@ -100,7 +103,7 @@ export async function createDraft(
   cmd: CreateDraftCommand
 ): Promise<FollowupRowView> {
   const { ctx, patientId } = patientSessionContext(principal);
-  const ppDate = assertPpDate(cmd.ppDate);
+  const ppDate = assertPpDate(deps, cmd.ppDate);
 
   // Required engagement hospital (spec §7.2.1) — reject before any write.
   if (!cmd.engagementHospitalId) {
@@ -178,7 +181,7 @@ export async function updateDraft(
   const { ctx, patientId } = patientSessionContext(principal);
 
   const update: FollowupRowUpdateInput = {};
-  if (cmd.ppDate !== undefined) update.ppDate = assertPpDate(cmd.ppDate);
+  if (cmd.ppDate !== undefined) update.ppDate = assertPpDate(deps, cmd.ppDate);
   if (cmd.labValues !== undefined) update.labValues = cmd.labValues;
   if (cmd.drugLevels !== undefined) update.drugLevels = cmd.drugLevels;
   if (cmd.patientReportedDoses !== undefined)

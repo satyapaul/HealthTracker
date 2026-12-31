@@ -120,6 +120,30 @@ describe('POST /patients (create chart)', () => {
     expect(parse(res.body).error?.code).toBe('VALIDATION_ERROR');
   });
 
+  it.each([
+    ['dateOfOperation', '40210-02-20'],
+    ['dateOfOperation', '2025-02-30'],
+    ['dateOfOperation', '1899-12-31'],
+    ['dateOfOperation', '2099-01-01'],
+    ['ageYears', 121],
+    ['ageYears', -1],
+    ['ageYears', 4.55],
+  ])('rejects %s = %s with VALIDATION_ERROR naming the field', async (field, value) => {
+    const b = makeBundle();
+    const res = await route(
+      b.deps,
+      req({
+        method: 'POST',
+        path: '/patients',
+        principal: admin,
+        body: fullChartBody({ [field]: value }),
+      })
+    );
+    expect(res.statusCode).toBe(400);
+    const env = parse(res.body);
+    expect(env.error?.code).toBe('VALIDATION_ERROR');
+    expect((env.error?.details as { field?: string }).field).toBe(field);
+  });
   it('rejects an invalid sex value', async () => {
     const b = makeBundle();
     const res = await route(
@@ -292,7 +316,7 @@ describe('GET /patients (list) — RLS scope', () => {
 
 describe('PATCH /patients/{id} (update)', () => {
   it('a patient updates their own chart; updatedAt advances', async () => {
-    const b = makeBundle(new Date('2026-01-01T00:00:00.000Z'));
+    const b = makeBundle(new Date('2027-01-01T00:00:00.000Z'));
     await route(
       b.deps,
       req({ method: 'POST', path: '/patients', principal: admin, body: fullChartBody() })
